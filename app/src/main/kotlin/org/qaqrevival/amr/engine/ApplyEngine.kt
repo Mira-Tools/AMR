@@ -3,9 +3,11 @@ package org.qaqrevival.amr.engine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.qaqrevival.amr.core.Hashes
 import org.qaqrevival.amr.core.ArtworkQuality
+import org.qaqrevival.amr.core.bundleWorkLock
 import org.qaqrevival.amr.library.FileKind
 import org.qaqrevival.amr.core.OperationLog
 import org.qaqrevival.amr.core.Texts
@@ -25,10 +27,12 @@ import org.qaqrevival.amr.privileged.GameFs
 import org.qaqrevival.amr.privileged.RemoteEntry
 import org.qaqrevival.amr.unity.ark.LogicalPath
 import org.qaqrevival.amr.unity.bundle.BundleFile
+import org.qaqrevival.amr.unity.bundle.BundleOutput
 import org.qaqrevival.amr.unity.merge.BundleMerger
 import org.qaqrevival.amr.unity.merge.MergeLayer
 import org.qaqrevival.amr.unity.merge.TextureCodec
 import java.io.IOException
+import java.security.MessageDigest
 import kotlin.coroutines.coroutineContext
 
 /** Everything needed to touch one installed client. */
@@ -259,8 +263,9 @@ class ApplyEngine(
                         unchanged++
                         continue
                     }
-                    val built = build(session, original.bytes, layers, enhance, excluded)
-                    if (built.bytes == null) {
+                    val built = bundleWorkLock.withLock { build(session, original.bytes, layers, enhance, excluded) }
+                    val output = built.output
+                    if (output == null) {
                         // The mods change nothing here; make sure the original is in place.
                         if (record != null && intact) restore(session, info, record, listChanges, returned)
                         records.remove(key)
@@ -269,10 +274,10 @@ class ApplyEngine(
                         unchanged++
                         continue
                     }
-                    val outMd5 = Hashes.md5(built.bytes)
+                    val outMd5 = Hashes.hex(output.digest(MessageDigest.getInstance("MD5")))
                     if (built.enhanced > 0) {
                         val free = java.io.File(session.paths.storageRoot).usableSpace
-                        val needed = built.bytes.size.toLong() + (if (original.saved) 0 else original.bytes.size) + 256L * 1024 * 1024
+                        val needed = output.size.toLong() + (if (original.saved) 0 else original.bytes.size) + 256L * 1024 * 1024
                         if (free in 1 until needed) {
                             errors += texts.get(R.string.quality_storage)
                             rejected += key
@@ -283,7 +288,7 @@ class ApplyEngine(
                     if (!original.saved && original.location == OriginalLocation.DOWNLOADED) {
                         backups.save(server, info.logical, info.stored, session.index.versionId, original.bytes, original.md5)
                     }
-                    fs.writeBytes(path, built.bytes)
+                    fs.writeAtomic(path, output::writeTo)
                     returned.remove(key)
                     // From here the file is replaced, so nothing may come between the write and its record.
                     val stat = runCatching { fs.stat(path) }.getOrNull()
@@ -294,7 +299,7 @@ class ApplyEngine(
                         originalSize = original.bytes.size.toLong(),
                         originalLocation = original.location,
                         outputMd5 = outMd5,
-                        outputSize = built.bytes.size.toLong(),
+                        outputSize = output.size.toLong(),
                         outputModified = stat?.modified ?: 0,
                         layers = layers.map { it.layerKey },
                         versionId = session.index.versionId,
@@ -305,11 +310,11 @@ class ApplyEngine(
                         excludedParts = excluded,
                     )
                     if (built.enhanced > 0) managed += key
-                    listChanges[info.logical.lowercase()] = outMd5 to built.bytes.size.toLong()
+                    listChanges[info.logical.lowercase()] = outMd5 to output.size.toLong()
                     written += display
                     log.info("${texts.get(R.string.logs_written)} · $display\n${context()}" +
                         "\nobjects=${built.types} · hdRequested=$enhance · enhancedPages=${built.enhanced}" +
-                        "\n${built.bytes.size} bytes · $outMd5", "Apply")
+                        "\n${output.size} bytes · $outMd5", "Apply")
                     if (built.warnings.isNotEmpty()) log.warn("$display\n${context()}\n${built.warnings.joinToString("\n")}", "Apply")
                     learnDeltas(layers, built.deltas, session.index.versionId)
                 } catch (e: Throwable) {
@@ -487,7 +492,7 @@ class ApplyEngine(
         val layers = library.chosen().filter { it.file.logical?.lowercase() == key && !it.info.changesNothing }
         if (layers.map { it.layerKey } != record.layers) return null
         val pristine = pristine(session, info, record).bytes
-        return if (layers.isEmpty()) pristine else build(session, pristine, layers, enhance = false).bytes ?: pristine
+        return if (layers.isEmpty()) pristine else build(session, pristine, layers, enhance = false).output?.toByteArray() ?: pristine
     }
 
     private fun isIntact(fs: GameFs, path: String, info: AbInfo, record: AppliedBundle): Boolean {
@@ -602,7 +607,7 @@ class ApplyEngine(
     }
 
     private class Built(
-        val bytes: ByteArray?, val warnings: List<String> = emptyList(), val deltas: Map<String, Set<Long>> = emptyMap(),
+        val output: BundleOutput?, val warnings: List<String> = emptyList(), val deltas: Map<String, Set<Long>> = emptyMap(),
         val enhanced: Int = 0, val types: Map<String, Int> = emptyMap(),
     )
 
@@ -630,7 +635,7 @@ class ApplyEngine(
             // Such a file has no parts, so one version of it is in use at most.
             if (files.isEmpty()) throw IOException(texts.get(R.string.quality_unavailable))
             val bytes = files.single().second.readBytes()
-            return Built(bytes.takeUnless { it.contentEquals(original) }, types = mapOf("RawFile" to 1))
+            return Built(bytes.takeUnless { it.contentEquals(original) }?.let(::BundleOutput), types = mapOf("RawFile" to 1))
         }
         val base = readForApply { BundleFile.read(original) }
         // Each version's file is parsed and let go of at once, and the merge empties the parsed bundles as
@@ -657,7 +662,7 @@ class ApplyEngine(
         val warnings = result.layers.flatMap { report -> report.warnings.map { "${names[report.id]}: $it" } } +
             // Two parts only meet in an object that is the same in both or that a tie was not known for.
             result.conflicts.map { "shared object ${it.pathId} ${it.name}: ${it.layers.mapNotNull(names::get).joinToString(" / ")}" }
-        return Built(result.bytes, warnings, result.layers.associate { it.id to it.completeDelta }, result.enhancedPages, result.changedTypes)
+        return Built(result.output, warnings, result.layers.associate { it.id to it.completeDelta }, result.enhancedPages, result.changedTypes)
     }
 
     private fun isUnityFs(file: java.io.File): Boolean {

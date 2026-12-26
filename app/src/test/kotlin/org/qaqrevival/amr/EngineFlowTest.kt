@@ -45,6 +45,7 @@ import org.qaqrevival.amr.unity.merge.TextureCodec
 import org.qaqrevival.amr.unity.serialized.SerializedFile
 import java.io.File
 import java.io.InputStream
+import java.io.OutputStream
 import kotlin.io.path.createTempDirectory
 
 /** java.io stand-in for the privileged service. */
@@ -55,9 +56,9 @@ internal class LocalFs : GameFs {
     }
 
     override fun readBytes(path: String) = File(path).readBytes()
-    override fun writeBytes(path: String, bytes: ByteArray) {
+    override fun writeAtomic(path: String, block: (OutputStream) -> Unit) {
         File(path).parentFile?.mkdirs()
-        File(path).writeBytes(bytes)
+        File(path).outputStream().use(block)
     }
 
     override fun md5(path: String) = File(path).takeIf { it.isFile }?.let { Hashes.md5(it.readBytes()) }
@@ -74,10 +75,12 @@ private class OwnedFs(private val inner: LocalFs = LocalFs()) : GameFs by inner 
 
     override fun stat(path: String): RemoteEntry? = inner.stat(path)?.copy(owner = if (path in ours) 2000 else GAME)
 
-    override fun writeBytes(path: String, bytes: ByteArray) {
-        inner.writeBytes(path, bytes)
+    override fun writeAtomic(path: String, block: (OutputStream) -> Unit) {
+        inner.writeAtomic(path, block)
         ours += path
     }
+
+    override fun writeBytes(path: String, bytes: ByteArray) = writeAtomic(path) { it.write(bytes) }
 
     override fun strangers(root: String, owner: Int, limit: Int): List<RemoteEntry> =
         ours.filter { it.startsWith(root) && File(it).isFile }.mapNotNull { stat(it) }.filter { it.owner != owner }
@@ -124,6 +127,37 @@ class EngineFlowTest {
     @After
     fun tearDown() {
         tmp.deleteRecursively()
+    }
+
+    /** Same original.ab + mod.ab fixture as LargeMergeTest, with an open preview and real backup files. */
+    @Test fun applyWithOpenPreviewStreamsAndRestores() = runBlocking {
+        val dir = System.getProperty("amr.large")?.let(::File)
+        assumeTrue(dir != null)
+        val original = File(dir, "original.ab")
+        val source = File(dir, "mod.ab")
+        val logical = checkNotNull(BundleParts.inspect(BundleFile.read(original) { _, flags -> flags and 4 == 0 })).name
+        val paths = GamePaths(GameServer.OFFICIAL, File(tmp, "storage").absolutePath)
+        writeGame(paths, logical, original.readBytes(), "v1")
+        val target = File(paths.bundle(logical))
+        val library = ModLibrary(File(tmp, "library"), File(tmp, "state/parts.json"))
+        library.load()
+        val file = ModFile(source.name, logical, size = source.length(), sha1 = Hashes.file("SHA-1", source),
+            md5 = Hashes.file("MD5", source), platform = 13)
+        val info = library.add(ModInfo("large", "large", file = file), source.readBytes())
+        val preview = BundleContents.read(library.openPreview(info), consume = true)
+        library.choose(listOf(info.id))
+        val engine = ApplyEngine(library, BackupStore(File(tmp, "backups")), AppliedStore(File(tmp, "state")),
+            OperationLog(File(tmp, "log")), qualityProvider = { ArtworkQuality(enabled = false) }) { id, _ -> "text$id" }
+        val game = GameSession(GameServer.OFFICIAL, null, LocalFs(), GameIndex.parse(File(paths.hotUpdateList).readText()), paths)
+        val report = engine.sync(game, library.chosen())
+        assertEquals(report.errors.toString(), listOf(logical), report.written)
+        val saved = engine.appliedState(game.server).bundles.getValue(logical)
+        assertEquals(Hashes.file("MD5", target), saved.outputMd5)
+        assertEquals(target.length(), saved.outputSize)
+        assertTrue(preview.retainedBytes > 0)
+        assertEquals(1, engine.sync(game, library.chosen()).unchanged)
+        assertEquals(listOf(logical), engine.restoreAll(game).restored)
+        assertEquals(Hashes.file("MD5", original), Hashes.file("MD5", target))
     }
 
     @Test

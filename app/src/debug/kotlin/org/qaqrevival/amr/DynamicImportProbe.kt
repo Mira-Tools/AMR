@@ -234,7 +234,7 @@ object DynamicImportProbe {
             RemoteEntry(it.name, path, it.isDirectory, it.length(), it.lastModified())
         }
         override fun readBytes(path: String) = file(path).readBytes()
-        override fun writeBytes(path: String, bytes: ByteArray) = file(path).writeBytes(bytes)
+        override fun writeAtomic(path: String, block: (java.io.OutputStream) -> Unit) = file(path).outputStream().use(block)
         override fun md5(path: String) = file(path).takeIf { it.isFile }?.let { Hashes.file("MD5", it) }
         override fun delete(path: String, recursive: Boolean) = file(path).delete()
         override fun isRunning(packageName: String) = false

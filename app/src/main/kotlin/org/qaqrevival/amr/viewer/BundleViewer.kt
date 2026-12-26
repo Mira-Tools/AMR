@@ -8,8 +8,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.qaqrevival.amr.core.bundleWorkLock
 import org.qaqrevival.amr.unity.merge.AtlasReference
 import org.qaqrevival.amr.unity.merge.TextureCodec
 import org.qaqrevival.amr.unity.merge.Surface
@@ -90,14 +90,14 @@ class BundleViewer private constructor(
     @Synchronized internal fun cachedSpine(entry: SpineEntry) = models[entry]?.get()
 
     suspend fun loadImage(entry: ImageEntry, maxSide: Int = 4096): ImageBitmap? = withContext(Dispatchers.Default) {
-        decodeLock.withLock {
+        bundleWorkLock.withLock {
             cachedImage(entry, maxSide) ?: ViewerDecode.image(contents, entry, maxSide, media, enhance = enhance(entry.texture))
                 ?.also { synchronized(this@BundleViewer) { images[entry to maxSide] = WeakReference(it) } }
         }
     }
 
     suspend fun loadSpine(entry: SpineEntry): Result<LoadedSpine> = withContext(Dispatchers.Default) {
-        decodeLock.withLock {
+        bundleWorkLock.withLock {
             cachedSpine(entry)?.let { return@withLock Result.success(it) }
             val hd = entry.pages.all { it == null || enhance(it) }
             // Only the 2x path uses a reference. A large, already dense page can
@@ -143,11 +143,8 @@ class BundleViewer private constructor(
     }
 
     companion object {
-        // A lazy list can compose several large versions on the same frame.
-        private val decodeLock = Mutex()
-
         suspend fun open(file: ViewerFile, media: ViewerMedia, exclusions: Set<String>? = null): BundleViewer = withContext(Dispatchers.Default) {
-            val content = decodeLock.withLock {
+            val content = bundleWorkLock.withLock {
                 val local = file.local?.let { source -> withContext(Dispatchers.IO) { source() } }
                 when {
                     file.textureOnly -> BundleContents.readTexturePatch(local ?: BundleFile.read(file.read()), file.changed)

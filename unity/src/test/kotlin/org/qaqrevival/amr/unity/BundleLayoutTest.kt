@@ -44,16 +44,28 @@ class BundleLayoutTest {
         val parts = listOf(ByteRegion(bytes, 0, 7), ByteRegion(ByteArray(0)), ByteRegion(bytes, 7, 3 * n),
             ByteRegion(bytes, 3 * n + 7))
         for (type in listOf(CompressionType.NONE, CompressionType.LZ4)) {
-            val packed = file.writeSegments(type, mapOf(node to parts))
-            assertArrayEquals(file.write(type), packed)
-            assertEquals(1, BundleFile.verifyNodes(packed, mapOf("CAB" to parts)))
-            for (i in listOf(0, n - 1, n, 2 * n + 50, bytes.lastIndex)) {
-                val saved = bytes[i]
-                bytes[i] = (saved.toInt() xor 1).toByte()
-                org.junit.Assert.assertThrows(UnityFormatException::class.java) {
-                    BundleFile.verifyNodes(packed, mapOf("CAB" to parts))
+            val packed = file.pack(type, mapOf(node to parts))
+            val contiguous = file.write(type)
+            val sink = object : java.io.ByteArrayOutputStream() {
+                override fun write(b: ByteArray, off: Int, len: Int) {
+                    check(len <= n) { "Wrote the entire bundle in one call" }
+                    super.write(b, off, len)
                 }
-                bytes[i] = saved
+            }
+            packed.writeTo(sink)
+            assertArrayEquals(contiguous, sink.toByteArray())
+            assertEquals(contiguous.size, packed.size)
+            val md = java.security.MessageDigest.getInstance("MD5")
+            assertArrayEquals(md.digest(contiguous), packed.digest(md))
+            assertEquals(1, BundleFile.verifyNodes(packed, mapOf("CAB" to parts)))
+            // Uncompressed blocks can point into the original bytes. Corrupt an independent reference.
+            val expected = bytes.copyOf()
+            for (i in listOf(0, n - 1, n, 2 * n + 50, bytes.lastIndex)) {
+                expected[i] = (bytes[i].toInt() xor 1).toByte()
+                org.junit.Assert.assertThrows(UnityFormatException::class.java) {
+                    BundleFile.verifyNodes(packed, mapOf("CAB" to listOf(ByteRegion(expected))))
+                }
+                expected[i] = bytes[i]
             }
         }
     }

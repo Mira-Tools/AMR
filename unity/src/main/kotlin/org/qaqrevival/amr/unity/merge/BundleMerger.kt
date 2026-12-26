@@ -12,6 +12,7 @@ import org.qaqrevival.amr.unity.serialized.int
 import org.qaqrevival.amr.unity.assets.resourceMap
 import org.qaqrevival.amr.unity.bundle.BundleFile
 import org.qaqrevival.amr.unity.bundle.BundleNode
+import org.qaqrevival.amr.unity.bundle.BundleOutput
 import org.qaqrevival.amr.unity.compress.CompressionType
 import org.qaqrevival.amr.unity.io.UnityFormatException
 import org.qaqrevival.amr.unity.serialized.ByteRegion
@@ -63,7 +64,7 @@ class Conflict(val pathId: Long, val name: String, val classId: Int, val layers:
 
 class MergeResult(
     /** Output bundle, or null when no layer changes anything. */
-    val bytes: ByteArray?,
+    val output: BundleOutput?,
     val layers: List<LayerReport>,
     val conflicts: List<Conflict>,
     /** Layers that still own at least one output object after all overrides. */
@@ -72,7 +73,8 @@ class MergeResult(
     /** Counts final edited objects once per file, including HD and excluding stream relocation. */
     val changedTypes: Map<String, Int> = emptyMap(),
 ) {
-    val changed: Boolean get() = bytes != null
+    val changed: Boolean get() = output != null
+    val bytes: ByteArray? by lazy { output?.toByteArray() }
 }
 
 /** Delta of one mod against an original. */
@@ -246,8 +248,8 @@ object BundleMerger {
         val types = changedTargets.asSequence().flatMap { target ->
             target.sf.objects.asSequence().filter { it.pathId in target.touched }
         }.groupingBy { ClassId.name(it.classId) }.eachCount()
-        val bytes = write(base, changedTargets, compression)
-        return MergeResult(bytes, reports, conflicts, owners.values.mapNotNull { it.lastOrNull() }.toSet(), enhanced, types)
+        val output = pack(base, changedTargets, compression)
+        return MergeResult(output, reports, conflicts, owners.values.mapNotNull { it.lastOrNull() }.toSet(), enhanced, types)
     }
 
     /** Build a local, previewable MOD. Never open a writable game handle during import. */
@@ -280,7 +282,7 @@ object BundleMerger {
             target.install(page, surface)
         }
         if (!target.changed) return null
-        return write(base, listOf(target), CompressionType.LZ4) to target.touched
+        return pack(base, listOf(target), CompressionType.LZ4).toByteArray() to target.touched
     }
 
     /**
@@ -315,13 +317,7 @@ object BundleMerger {
             }
             val target = Target(node, file, resources)
             target.keepOnly(kept, parts.name, keys)
-            val streams = target.finish()
-            val nodes = source.nodes.mapTo(ArrayList()) { BundleNode(it.path, it.flags, streams[it.path] ?: it.data) }
-            val serialized = nodes.first { it.path == node.path }
-            for ((name, data) in streams) if (nodes.none { it.path == name }) nodes += BundleNode(name, 0, data)
-            val cut = BundleFile(source.formatVersion, source.playerVersion, source.engineVersion, source.flags, nodes, compression)
-            val bytes = cut.writeSegments(compression, mapOf(serialized to target.serialize()))
-            nodes.clear() // Let go of the uncompressed cut before reading it back.
+            val bytes = pack(source, listOf(target), compression, cutting = true).toByteArray()
             verify(bytes, keys, kept)
             return bytes
         }
@@ -353,23 +349,24 @@ object BundleMerger {
         }
     }
 
-    private fun write(base: BundleFile, changedTargets: List<Target>, compression: Int): ByteArray {
+    private fun pack(base: BundleFile, changedTargets: List<Target>, compression: Int, cutting: Boolean = false): BundleOutput {
         val segments = HashMap<BundleNode, List<ByteRegion>>()
-        val outNodes = base.nodes.map { BundleNode(it.path, it.flags, it.data) }.toMutableList()
+        val outNodes = base.nodes.toMutableList()
         for (target in changedTargets) {
             val resources = target.finish()
-            val sfNode = outNodes.first { it.path == target.node.path }
-            segments[sfNode] = target.serialize(verifyOriginal = true)
-            for ((name, data) in resources) {
-                val existing = outNodes.firstOrNull { it.path == name }
-                if (existing != null) existing.data = data else outNodes += BundleNode(name, 0, data)
+            segments[target.node] = target.serialize(verifyOriginal = !cutting)
+            for ((name, parts) in resources) {
+                val node = outNodes.firstOrNull { it.path == name } ?: BundleNode(name, 0, ByteArray(0)).also(outNodes::add)
+                segments[node] = parts
             }
         }
         val output = BundleFile(base.formatVersion, base.playerVersion, base.engineVersion, base.flags, outNodes, compression)
-        val bytes = output.writeSegments(compression, segments)
-        val count = BundleFile.verifyNodes(bytes, segments.mapKeys { it.key.path })
+        val packed = output.pack(compression, segments)
+        if (cutting) return packed // Cutter verifies its own subset and containers.
+        val serialized = segments.filterKeys { it.isSerializedFile }.mapKeys { it.key.path }
+        val count = BundleFile.verifyNodes(packed, serialized)
         if (count < base.nodes.size) throw UnityFormatException("Merged bundle lost files")
-        return bytes
+        return packed
     }
 
     /** Android Mods carry the actual Material/Sprite as well as the texture.
@@ -534,11 +531,8 @@ object BundleMerger {
         return md.digest()
     }
 
-    /** A run of bytes inside a resource file, pointed at rather than copied: a voice bundle's audio runs to a hundred megabytes. */
-    private class Slice(val data: ByteArray, val offset: Int, val size: Int)
-
     /** Pending stream payload of an object, written when resources are rebuilt. */
-    private class Streams(val payloads: List<Slice?>)
+    private class Streams(val payloads: List<ByteRegion?>)
 
     private class Override(val tree: TypeTree, val value: MutableMap<String, Any?>, val streams: Streams?)
 
@@ -634,9 +628,7 @@ object BundleMerger {
         private fun current(id: Long): TextureData? {
             val override = overrides[id] ?: return Textures.extract(sf, id, baseResources)
             val value = override.value
-            val slice = override.streams?.payloads?.singleOrNull()
-            val data = if (slice != null) ByteRegion(slice.data, slice.offset, slice.size)
-            else when (val inline = value["image data"]) {
+            val data = override.streams?.payloads?.singleOrNull() ?: when (val inline = value["image data"]) {
                 is ByteRegion -> inline
                 is ByteArray -> ByteRegion(inline)
                 else -> return null
@@ -670,7 +662,7 @@ object BundleMerger {
             val streams = if (ref != null && ref.size > 0) {
                 ref.size = bytes.size.toLong()
                 v["image data"] = ByteArray(0)
-                Streams(listOf(Slice(bytes, 0, bytes.size)))
+                Streams(listOf(ByteRegion(bytes)))
             } else {
                 v["image data"] = bytes
                 null
@@ -743,7 +735,7 @@ object BundleMerger {
          * Rewrites stream data. When every stream-bearing object can be parsed the resource files are
          * rebuilt from the objects that still use them; otherwise new data is appended.
          */
-        fun finish(): Map<String, ByteArray> {
+        fun finish(): Map<String, List<ByteRegion>> {
             val streamObjects = sf.objects.filter { StreamRefs.mayHaveStreams(it.classId) }
             val needsWork = cut || overrides.values.any { it.streams != null } || streamObjects.any { it.pathId in overrides }
             if (!needsWork) {
@@ -751,24 +743,28 @@ object BundleMerger {
                 return emptyMap()
             }
             val compact = streamObjects.all { sf.typeOf(it)?.typeTree != null }
-            // Each resource file is laid out first and filled once its size is known: a buffer that
-            // grows piece by piece would hold the data two or three times over while it does.
-            class Layout(var size: Long = 0, val parts: ArrayList<Pair<Long, Slice>> = ArrayList())
+            // Share the original and replacement ranges with the block writer. Even
+            // a fully repacked .resS needs only its alignment gaps allocated here.
+            class Layout(var size: Long = 0, val parts: ArrayList<ByteRegion> = ArrayList())
             val layouts = LinkedHashMap<String, Layout>()
-            if (!compact) {
-                for ((name, data) in baseResources) {
-                    layouts.getOrPut(name) { Layout() }.apply {
-                        parts += size to Slice(data, 0, data.size)
-                        size += data.size
-                    }
+            val padding = ByteArray(STREAM_ALIGNMENT)
+            for ((name, data) in baseResources) {
+                // Keep original nodes, even if nothing points into them any more.
+                val layout = Layout()
+                layouts[name] = layout
+                if (!compact) {
+                    layout.parts += ByteRegion(data)
+                    layout.size = data.size.toLong()
                 }
             }
-            fun place(ext: String, payload: Slice): Pair<String, Long> {
+            fun place(ext: String, payload: ByteRegion): Pair<String, Long> {
                 val name = resourceName(ext)
                 val layout = layouts.getOrPut(name) { Layout() }
                 val offset = (layout.size + STREAM_ALIGNMENT - 1) / STREAM_ALIGNMENT * STREAM_ALIGNMENT
-                layout.parts += offset to payload
+                if (offset > layout.size) layout.parts += ByteRegion(padding, 0, (offset - layout.size).toInt())
+                layout.parts += payload
                 layout.size = offset + payload.size
+                if (layout.size > Int.MAX_VALUE - 64) throw UnityFormatException("Resource file $name too large")
                 return name to offset
             }
             for (obj in streamObjects) {
@@ -795,7 +791,7 @@ object BundleMerger {
                     if (ref.size <= 0) continue
                     val source = baseResources[ref.nodeName] ?: continue
                     if (ref.offset + ref.size > source.size) throw UnityFormatException("Stream outside ${ref.nodeName}")
-                    val (name, offset) = place(extensionOf(ref.nodeName), Slice(source, ref.offset.toInt(), ref.size.toInt()))
+                    val (name, offset) = place(extensionOf(ref.nodeName), ByteRegion(source, ref.offset.toInt(), ref.size.toInt()))
                     ref.offset = offset
                     ref.path = "archive:/$cabName/$name"
                 }
@@ -806,18 +802,7 @@ object BundleMerger {
                 }
             }
             for ((pid, override) in overrides) encodeOverride(pid, override)
-            val result = LinkedHashMap<String, ByteArray>()
-            if (compact) {
-                // Keep every original resource file, emptied if nothing points into it any more.
-                for (name in baseResources.keys) result[name] = ByteArray(0)
-            }
-            for ((name, layout) in layouts) {
-                if (layout.size > Int.MAX_VALUE - 64) throw UnityFormatException("Resource file $name too large")
-                val data = ByteArray(layout.size.toInt())
-                for ((offset, part) in layout.parts) System.arraycopy(part.data, part.offset, data, offset.toInt(), part.size)
-                result[name] = data
-            }
-            return result
+            return layouts.mapValues { it.value.parts }
         }
 
         private fun encodeOverride(pid: Long, override: Override) {
@@ -933,7 +918,7 @@ object BundleMerger {
                 return false
             }
             if (externalsDiffer) TypeTreeValues.remapPointers(sourceTree.root, value) { f, p -> mapFile(f) to p }
-            var payloads: List<Slice?> = emptyList()
+            var payloads: List<ByteRegion?> = emptyList()
             if (hasStreams) {
                 payloads = StreamRefs.find(sourceTree.root, value).map { ref ->
                     if (ref.size <= 0) {
@@ -945,8 +930,8 @@ object BundleMerger {
                         val offset = ref.offset.toInt()
                         val length = ref.size.toInt()
                         // A small selected texture must not pin the other outfits' entire .resS.
-                        if (partial && length < data.size / 2) Slice(data.copyOfRange(offset, offset + length), 0, length)
-                        else Slice(data, offset, length)
+                        if (partial && length < data.size / 2) ByteRegion(data.copyOfRange(offset, offset + length))
+                        else ByteRegion(data, offset, length)
                     }
                 }
             }

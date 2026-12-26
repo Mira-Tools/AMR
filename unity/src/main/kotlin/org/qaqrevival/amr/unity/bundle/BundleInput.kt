@@ -5,6 +5,7 @@ import org.qaqrevival.amr.unity.compress.CompressionType
 import org.qaqrevival.amr.unity.compress.Lz4
 import org.qaqrevival.amr.unity.io.ByteReader
 import org.qaqrevival.amr.unity.io.UnityFormatException
+import org.qaqrevival.amr.unity.serialized.ByteRegion
 import java.io.ByteArrayInputStream
 import java.io.InputStream
 import java.io.RandomAccessFile
@@ -12,8 +13,12 @@ import java.io.RandomAccessFile
 /** A seekable source for one read. Streams share the cursor and are used sequentially. */
 internal class BundleInput private constructor(
     private val bytes: ByteArray?, private val file: RandomAccessFile?, val size: Int,
+    private val blocks: Map<Int, ByteRegion>? = null,
 ) {
     constructor(bytes: ByteArray) : this(bytes, null, bytes.size)
+    // During verification the entire directory is in the header. Match each
+    // payload against the offset and size read back from that directory.
+    constructor(output: BundleOutput) : this(output.header, null, output.size, output.blocks)
     constructor(file: RandomAccessFile) : this(null, file, file.length().let {
         if (it > Int.MAX_VALUE) throw UnityFormatException("Bundle too large")
         it.toInt()
@@ -22,7 +27,8 @@ internal class BundleInput private constructor(
     // Three bounded C strings (16, 64, 64), fixed fields and 16-byte alignment.
     fun header() = ByteReader(bytes ?: ByteArray(minOf(256, size)).also { copy(0, it, 0, it.size) })
 
-    fun packedBytes(): ByteArray = checkNotNull(bytes)
+    fun block(at: Int, length: Int): ByteRegion =
+        blocks?.get(at)?.takeIf { it.size == length } ?: throw UnityFormatException("Bad output block at $at")
 
     fun copy(at: Int, dst: ByteArray, offset: Int, length: Int) {
         if (bytes != null) System.arraycopy(bytes, at, dst, offset, length)
@@ -39,6 +45,10 @@ internal class BundleInput private constructor(
     /** The caller scatters this block into its final nodes before asking for the next one. */
     fun lz4(at: Int, length: Int, expected: Int, ak: Boolean): ByteArray {
         if (decoded.size != expected) decoded = ByteArray(expected)
+        if (blocks != null) {
+            val src = block(at, length)
+            return Lz4.decompressInto(src.bytes, src.offset, length, decoded, ak)
+        }
         if (bytes != null) return Lz4.decompressInto(bytes, at, length, decoded, ak)
         if (buffer.size < length) buffer = ByteArray(maxOf(BundleFile.DEFAULT_BLOCK_SIZE, length))
         copy(at, buffer, 0, length)
@@ -59,6 +69,10 @@ internal class BundleInput private constructor(
     }
 
     fun stream(at: Int, length: Int): InputStream {
+        if (blocks != null) {
+            val src = block(at, length)
+            return ByteArrayInputStream(src.bytes, src.offset, length)
+        }
         if (bytes != null) return ByteArrayInputStream(bytes, at, length)
         val source = checkNotNull(file)
         source.seek(at.toLong())

@@ -180,6 +180,7 @@ tasks.withType<Test>().configureEach {
     providers.gradleProperty("amr.bundles").orNull?.let { systemProperty("amr.bundles", it) }
     providers.gradleProperty("amr.android").orNull?.let { systemProperty("amr.android", it) }
     providers.gradleProperty("amr.cuts").orNull?.let { systemProperty("amr.cuts", it) }
+    providers.gradleProperty("amr.large").orNull?.let { systemProperty("amr.large", it) }
     maxHeapSize = providers.gradleProperty("amr.heap").orNull ?: "2g"
 }
 

@@ -9,9 +9,37 @@ import org.qaqrevival.amr.unity.io.ByteWriter
 import org.qaqrevival.amr.unity.io.UnityFormatException
 import org.qaqrevival.amr.unity.serialized.ByteRegion
 import java.io.File
+import java.io.OutputStream
 import java.io.RandomAccessFile
+import java.security.MessageDigest
 
 internal data class StreamRange(val path: String, val offset: Long, val size: Long)
+
+/** The exact bytes to install, in file order. Stored blocks may borrow their input
+ * until the write completes. Only callers needing a contiguous file pay for one. */
+class BundleOutput internal constructor(
+    internal val header: ByteArray, internal val blocks: LinkedHashMap<Int, ByteRegion>, val size: Int,
+) {
+    constructor(bytes: ByteArray) : this(bytes, linkedMapOf(), bytes.size)
+
+    fun writeTo(out: OutputStream) {
+        out.write(header)
+        for (block in blocks.values) out.write(block.bytes, block.offset, block.size)
+    }
+
+    fun digest(md: MessageDigest): ByteArray {
+        md.update(header)
+        for (block in blocks.values) md.update(block.bytes, block.offset, block.size)
+        return md.digest()
+    }
+
+    fun toByteArray(): ByteArray {
+        if (blocks.isEmpty()) return header
+        val out = header.copyOf(size)
+        for ((at, block) in blocks) System.arraycopy(block.bytes, block.offset, out, at, block.size)
+        return out
+    }
+}
 
 /** One file stored inside a UnityFS archive (a SerializedFile, `.resS` or `.resource`). */
 class BundleNode(
@@ -44,11 +72,11 @@ class BundleFile(
     val usesNewFlags: Boolean get() = isNewFlagLayout(engineVersion)
 
     fun write(compression: Int = CompressionType.LZ4, blockSize: Int = DEFAULT_BLOCK_SIZE): ByteArray =
-        writeSegments(compression, emptyMap(), blockSize)
+        pack(compression, emptyMap(), blockSize).toByteArray()
 
-    internal fun writeSegments(
+    internal fun pack(
         compression: Int, segments: Map<BundleNode, List<ByteRegion>>, blockSize: Int = DEFAULT_BLOCK_SIZE,
-    ): ByteArray {
+    ): BundleOutput {
         require(compression == CompressionType.NONE || compression == CompressionType.LZ4 || compression == CompressionType.LZ4HC) {
             "Only uncompressed or LZ4 output is supported"
         }
@@ -150,19 +178,16 @@ class BundleFile(
         if (formatVersion >= 7) head.align(16)
         head.bytes(infoPacked)
         if (padAtStart) head.align(16)
-        // The output is allocated once at its final size.
         val size = head.size.toLong() + blocks.sumOf { it.size.toLong() }
         if (size > Int.MAX_VALUE - 64) throw UnityFormatException("Bundle too large")
         head.patchI64(sizeAt, size)
-        val out = ByteArray(size.toInt())
-        val prefix = head.toByteArray()
-        System.arraycopy(prefix, 0, out, 0, prefix.size)
-        var at = prefix.size
+        val payloads = LinkedHashMap<Int, ByteRegion>(blocks.size)
+        var at = head.size
         for (block in blocks) {
-            System.arraycopy(block.payload, block.offset, out, at, block.size)
+            payloads[at] = ByteRegion(block.payload, block.offset, block.size)
             at += block.size
         }
-        return out
+        return BundleOutput(head.toByteArray(), payloads, at)
     }
 
     companion object {
@@ -241,9 +266,9 @@ class BundleFile(
 
         /** Re-read the emitted archive, checking serialized nodes against their
          * source ranges without retaining another uncompressed copy. */
-        internal fun verifyNodes(bytes: ByteArray, expected: Map<String, List<ByteRegion>>): Int {
+        internal fun verifyNodes(output: BundleOutput, expected: Map<String, List<ByteRegion>>): Int {
             val checks = expected.mapValues { Check(it.value) }
-            val result = read(BundleInput(bytes), { path, flags -> flags and 4 == 0 || path !in checks }, checks)
+            val result = read(BundleInput(output), { path, flags -> flags and 4 == 0 || path !in checks }, checks)
             for ((name, check) in checks) if (check.seen != check.size || check.seen == 0) {
                 throw UnityFormatException("Missing or incomplete serialized file $name")
             }
@@ -388,8 +413,10 @@ class BundleFile(
                     when (type) {
                         CompressionType.NONE -> {
                             if (packed != size) throw UnityFormatException("Stored block size mismatch")
-                            if (checks != null) copyRange(input.packedBytes(), position, out, size)
-                            else for (k in wanted) {
+                            if (checks != null) {
+                                val block = input.block(position, packed)
+                                copyRange(block.bytes, block.offset, out, size)
+                            } else for (k in wanted) {
                                 val entry = entries[k]
                                 val from = maxOf(entry.offset, out)
                                 val to = minOf(entry.offset + entry.size, end)

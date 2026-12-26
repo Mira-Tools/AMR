@@ -22,7 +22,8 @@ interface GameFs {
     fun stat(path: String): RemoteEntry?
     fun exists(path: String): Boolean = stat(path) != null
     fun readBytes(path: String): ByteArray
-    fun writeBytes(path: String, bytes: ByteArray)
+    fun writeAtomic(path: String, block: (OutputStream) -> Unit)
+    fun writeBytes(path: String, bytes: ByteArray) = writeAtomic(path) { it.write(bytes) }
     fun md5(path: String): String?
     fun delete(path: String, recursive: Boolean = false): Boolean
     fun isRunning(packageName: String): Boolean
@@ -61,7 +62,7 @@ class RemoteFs(private val service: IPrivilegedService) : GameFs {
     }
 
     /** Writes through a temporary file next to [path], then swaps it in. */
-    fun writeAtomic(path: String, block: (OutputStream) -> Unit) {
+    override fun writeAtomic(path: String, block: (OutputStream) -> Unit) {
         val dir = path.substringBeforeLast('/')
         val name = path.substringAfterLast('/')
         val temp = "$dir/.$name.amr-tmp"
@@ -78,8 +79,6 @@ class RemoteFs(private val service: IPrivilegedService) : GameFs {
         }
         if (!call { service.rename(temp, path) }) throw IOException("Cannot replace $path")
     }
-
-    override fun writeBytes(path: String, bytes: ByteArray) = writeAtomic(path) { it.write(bytes) }
 
     fun copyFrom(path: String, input: InputStream) = writeAtomic(path) { input.copyTo(it, 256 * 1024) }
 

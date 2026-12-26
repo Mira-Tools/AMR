@@ -1,10 +1,15 @@
 package org.qaqrevival.amr.core
 
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.InputStream
 import java.security.MessageDigest
 import java.util.Locale
+
+/** Loading another preview during import or merge can double the peak heap.
+ * Hold this per bundle, never across a batch or a review prompt. */
+internal val bundleWorkLock = Mutex()
 
 val AppJson = Json {
     ignoreUnknownKeys = true

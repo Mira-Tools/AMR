@@ -16,12 +16,14 @@ import org.qaqrevival.amr.unity.assets.BundleContents
 import org.qaqrevival.amr.unity.merge.ImportMatch
 import org.qaqrevival.amr.unity.merge.TextureReview
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.qaqrevival.amr.R
 import org.qaqrevival.amr.catalog.CharacterCatalog
 import org.qaqrevival.amr.core.AppJson
 import org.qaqrevival.amr.core.Hashes
 import org.qaqrevival.amr.core.OperationLog
+import org.qaqrevival.amr.core.bundleWorkLock
 import org.qaqrevival.amr.core.newId
 import org.qaqrevival.amr.core.writeAtomically
 import org.qaqrevival.amr.engine.GameSession
@@ -382,28 +384,30 @@ class ModImporter(
         for ((i, found) in bundles.withIndex()) {
             coroutineContext.ensureActive()
             progress.update(t(R.string.import_step_analyze, found.file.name), i, bundles.size)
-            runCatching {
+            try {
                 val digest = identify(found.file)
-                val bundle = if (found.unity) BundleFile.read(found.file) else null
-                val summary = bundle?.let { runCatching { BundleInspector.summarize(it) }.getOrNull() }
-                val logical = if (found.unity) resolveLogical(found.relative, summary, game) else game?.index?.match(found.relative)?.logical
-                val existing = library.imported(logical, found.relative, digest.sha1)
-                if (existing.isNotEmpty()) {
-                    val known = existing.first()
-                    log.warn(t(R.string.import_duplicate, found.relative, known.info.name) + "\n${unit.sourceName}\n${library.dir(known.id)}", "Import")
-                    session.duplicates += t(R.string.import_duplicate, found.file.name, known.info.name)
-                    session.present += existing.map { it.id }
-                } else if (game != null && logical != null && isGamesOwn(game, logical, digest)) {
-                    log.info("Identical to game · ${unit.sourceName}\n$logical\n${found.relative}", "Import")
-                    session.identical += found.file.name
-                } else {
-                    val note = textsOf[found.relative].orEmpty().minByOrNull { it.first.length }?.second
-                    saved += save(unit, found, digest, bundle, summary, logical, picturesOf[found.relative].orEmpty(), note, renders, game, session).size
+                bundleWorkLock.withLock {
+                    val bundle = if (found.unity) BundleFile.read(found.file) else null
+                    val summary = bundle?.let { runCatching { BundleInspector.summarize(it) }.getOrNull() }
+                    val logical = if (found.unity) resolveLogical(found.relative, summary, game) else game?.index?.match(found.relative)?.logical
+                    val existing = library.imported(logical, found.relative, digest.sha1)
+                    if (existing.isNotEmpty()) {
+                        val known = existing.first()
+                        log.warn(t(R.string.import_duplicate, found.relative, known.info.name) + "\n${unit.sourceName}\n${library.dir(known.id)}", "Import")
+                        session.duplicates += t(R.string.import_duplicate, found.file.name, known.info.name)
+                        session.present += existing.map { it.id }
+                    } else if (game != null && logical != null && isGamesOwn(game, logical, digest)) {
+                        log.info("Identical to game · ${unit.sourceName}\n$logical\n${found.relative}", "Import")
+                        session.identical += found.file.name
+                    } else {
+                        val note = textsOf[found.relative].orEmpty().minByOrNull { it.first.length }?.second
+                        saved += save(unit, found, digest, bundle, summary, logical, picturesOf[found.relative].orEmpty(), note, renders, game, session).size
+                    }
                 }
-            }.onFailure {
-                if (it is CancellationException) throw it
-                log.error(t(R.string.import_failed_log, found.relative), it)
-                session.failures += t(R.string.item_detail, found.file.name, it.message ?: it.javaClass.simpleName)
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                log.error(t(R.string.import_failed_log, found.relative), e)
+                session.failures += t(R.string.item_detail, found.file.name, e.message ?: e.javaClass.simpleName)
             }
         }
         if (saved > 0) log.info(t(R.string.import_done_log, unit.title, saved))
@@ -443,9 +447,11 @@ class ModImporter(
             val names = pages.associate { page -> page.key to groups.getValue(page.key).single(LoosePng::isColor) }.toMutableMap()
             fun label() = names.values.joinToString { it.name }
             try {
-                val prepared = BundleMerger.prepareArtwork(BundleFile.read(pristine(logical)), logical, pages, engine.codec) { key, reason ->
-                    names.remove(key)
-                    failures += t(R.string.item_detail, key, reason.message.orEmpty())
+                val prepared = bundleWorkLock.withLock {
+                    BundleMerger.prepareArtwork(BundleFile.read(pristine(logical)), logical, pages, engine.codec) { key, reason ->
+                        names.remove(key)
+                        failures += t(R.string.item_detail, key, reason.message.orEmpty())
+                    }
                 }
                 if (names.isEmpty()) continue
                 val label = label()
