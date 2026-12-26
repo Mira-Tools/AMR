@@ -6,16 +6,21 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.qaqrevival.amr.unity.assets.AssetBundleInfo
+import org.qaqrevival.amr.unity.assets.BundleContents
+import org.qaqrevival.amr.unity.assets.ObjectRef
 import org.qaqrevival.amr.unity.assets.ClassId
 import org.qaqrevival.amr.unity.assets.Textures
 import org.qaqrevival.amr.unity.assets.resourceMap
 import org.qaqrevival.amr.unity.bundle.BundleFile
 import org.qaqrevival.amr.unity.merge.BundleMerger
 import org.qaqrevival.amr.unity.merge.BundleParts
+import org.qaqrevival.amr.unity.merge.ImportBundle
+import org.qaqrevival.amr.unity.merge.TextureCodec
 import org.qaqrevival.amr.unity.merge.MergeLayer
 import org.qaqrevival.amr.unity.serialized.SerializedFile
 import java.io.File
@@ -35,12 +40,21 @@ class BundleCutTest {
             val record = Json.parseToJsonElement(File(dir, "$name.json").readText()).jsonObject.getValue("files").jsonArray.single().jsonObject
             val delta = record.getValue("delta").jsonArray.map { it.jsonPrimitive.long }.toSet()
             val cutter = BundleMerger.Cutter(BundleFile.read(mod))
+            val indexed = BundleMerger.Cutter.open(File(dir, "$name.ab"))
+            val scan = ImportBundle.open(File(dir, "$name.ab"))
+            val pristine = BundleFile.read(base)
+            assertEquals(BundleMerger.delta(pristine, BundleFile.read(mod)).delta, scan.delta(pristine, TextureCodec()).delta)
+            val shared = scan.cutter()
             val groups = cutter.parts.groups(delta)
             println("FILE|$name|${record.getValue("logical").jsonPrimitive.content}|parts=${cutter.parts.objects.size}|groups=${groups.size}" +
                 "|linked=${groups.filter { it.keys.size > 1 }.map { it.keys }}|loose=${cutter.parts.loose(delta).size}|added=${record["added"]}")
             for (group in groups) {
                 val whole = runCatching { merge(base, mod, group.delta, group.keys) }
                 val cut = runCatching { cutter.cut(group.keys) }
+                cut.onSuccess {
+                    assertArrayEquals(it, indexed.cutOutput(group.keys).toByteArray())
+                    assertArrayEquals(it, shared.cutOutput(group.keys).toByteArray())
+                }
                 val result = cut.mapCatching { merge(base, it, group.delta, group.keys) }
                 cuts++
                 val line = "CUT|$name|${group.keys}|${mod.size}->${cut.getOrNull()?.size}|"
@@ -70,6 +84,36 @@ class BundleCutTest {
         println("TOTAL|$cuts cuts, ${problems.size} different")
         assertTrue(cuts > 0)
         assertEquals(emptyList<String>(), problems)
+    }
+
+    @Test fun indexedReviewLoadsTheSamePixelsWithoutRetainingTheTextureBank() {
+        val dir = System.getProperty("amr.cuts")?.let(::File)
+        assumeTrue(dir?.isDirectory == true)
+        for (file in dir!!.listFiles()!!.filter { it.extension == "ab" }) {
+            val baseline = BundleContents.read(BundleFile.read(file))
+            val review = BundleContents.forReview(file)
+            assertEquals(baseline.assetBundleName, review.assetBundleName)
+            assertEquals(baseline.spines.map { it.pages }, review.spines.map { it.pages })
+            val retained = review.retainedBytes
+            for (obj in baseline.files.single().objects.filter { it.classId == ClassId.TEXTURE_2D }) {
+                val ref = ObjectRef(0, obj.pathId)
+                val expected = baseline.texture(ref)
+                val actual = review.texture(ref)
+                assertEquals(expected?.name, actual?.name)
+                assertEquals(expected?.format, actual?.format)
+                assertArrayEquals(expected?.data, actual?.data)
+                if (expected?.name == "char_4145_ulpia_2" && expected.format == 4) {
+                    val pixels = checkNotNull(Textures.decodeSoftware(expected))
+                    val index = checkNotNull(review.index)
+                    fun identical() = index.sameRgba(obj.pathId, expected.width, expected.height, pixels)
+                    assertEquals(true, identical())
+                    pixels[0] = pixels[0] xor 1 // Last Unity row, including RGB under transparency.
+                    assertEquals(false, identical())
+                }
+            }
+            assertEquals(retained, review.retainedBytes)
+            if (file.name == "logos-first.ab") assertTrue(retained < baseline.retainedBytes / 4)
+        }
     }
 
     /**

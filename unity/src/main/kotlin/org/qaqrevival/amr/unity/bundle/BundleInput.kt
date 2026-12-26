@@ -14,15 +14,20 @@ import java.io.RandomAccessFile
 internal class BundleInput private constructor(
     private val bytes: ByteArray?, private val file: RandomAccessFile?, val size: Int,
     private val blocks: Map<Int, ByteRegion>? = null,
+    private val scratch: Scratch = Scratch(),
 ) {
+    class Scratch {
+        var buffer = ByteArray(0)
+        var decoded = ByteArray(0)
+    }
     constructor(bytes: ByteArray) : this(bytes, null, bytes.size)
     // During verification the entire directory is in the header. Match each
     // payload against the offset and size read back from that directory.
     constructor(output: BundleOutput) : this(output.header, null, output.size, output.blocks)
-    constructor(file: RandomAccessFile) : this(null, file, file.length().let {
+    constructor(file: RandomAccessFile, scratch: Scratch = Scratch()) : this(null, file, file.length().let {
         if (it > Int.MAX_VALUE) throw UnityFormatException("Bundle too large")
         it.toInt()
-    })
+    }, scratch = scratch)
 
     // Three bounded C strings (16, 64, 64), fixed fields and 16-byte alignment.
     fun header() = ByteReader(bytes ?: ByteArray(minOf(256, size)).also { copy(0, it, 0, it.size) })
@@ -39,18 +44,21 @@ internal class BundleInput private constructor(
         }
     }
 
-    private var buffer = ByteArray(0)
-    private var decoded = ByteArray(0)
+    fun buffer(length: Int): ByteArray {
+        if (scratch.buffer.size < length) scratch.buffer = ByteArray(maxOf(BundleFile.DEFAULT_BLOCK_SIZE, length))
+        return scratch.buffer
+    }
 
     /** The caller scatters this block into its final nodes before asking for the next one. */
     fun lz4(at: Int, length: Int, expected: Int, ak: Boolean): ByteArray {
-        if (decoded.size != expected) decoded = ByteArray(expected)
+        if (scratch.decoded.size != expected) scratch.decoded = ByteArray(expected)
+        val decoded = scratch.decoded
         if (blocks != null) {
             val src = block(at, length)
             return Lz4.decompressInto(src.bytes, src.offset, length, decoded, ak)
         }
         if (bytes != null) return Lz4.decompressInto(bytes, at, length, decoded, ak)
-        if (buffer.size < length) buffer = ByteArray(maxOf(BundleFile.DEFAULT_BLOCK_SIZE, length))
+        val buffer = buffer(length)
         copy(at, buffer, 0, length)
         return Lz4.decompressInto(buffer, 0, length, decoded, ak)
     }

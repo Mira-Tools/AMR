@@ -12,6 +12,8 @@ class StockTextures(private val data: ByteArray) {
     /** A known PC encoding with a changed payload is positive evidence of an edit,
      * even when that edit falls below the cross-codec visual noise threshold. */
     fun covers(bundle: String, texture: TextureData) = find(identity(bundle, texture))
+    internal fun covers(bundle: String, id: Long, name: String, format: Int, w: Int, h: Int) =
+        find(identity(bundle, id, name, format, w, h))
 
     private fun find(key: ByteArray): Boolean {
         var lo = 0
@@ -36,13 +38,15 @@ class StockTextures(private val data: ByteArray) {
             return 0
         }
 
-        private fun identity(bundle: String, texture: TextureData): ByteArray {
+        private fun identity(bundle: String, texture: TextureData) =
+            identity(bundle, texture.pathId, texture.name, texture.format, texture.width, texture.height)
+
+        private fun identity(bundle: String, id: Long, name: String, format: Int, w: Int, h: Int): ByteArray {
             val hash = MessageDigest.getInstance("SHA-256")
             hash.update(LogicalPath.of(bundle).lowercase().toByteArray())
             hash.update(0)
-            hash.update(texture.name.toByteArray())
-            hash.update(ByteBuffer.allocate(20).putLong(texture.pathId).putInt(texture.format)
-                .putInt(texture.width).putInt(texture.height).array())
+            hash.update(name.toByteArray())
+            hash.update(ByteBuffer.allocate(20).putLong(id).putInt(format).putInt(w).putInt(h).array())
             return hash.digest().copyOf(8)
         }
 

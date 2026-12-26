@@ -55,6 +55,22 @@ object TypeTreeValues {
         return writer.finish()
     }
 
+    /** Locate the length-prefixed inline pixels without reading them. Unknown
+     * layouts and long headers use the ordinary whole-object reader instead. */
+    internal fun imageRange(tree: TypeTree, prefix: ByteArray, bigEndian: Boolean): IntRange? {
+        val reader = ByteReader(prefix, bigEndian = bigEndian)
+        for (field in tree.root.children) {
+            if (field.name == "image data") {
+                if (field.type != "TypelessData") return null
+                val size = reader.i32()
+                if (size <= 0 || size % 4 != 0 || size > Int.MAX_VALUE - reader.position) return null
+                return reader.position until reader.position + size
+            }
+            readNode(field, reader, 0, null)
+        }
+        return null
+    }
+
     private fun isArrayContainer(node: TypeTreeNode): Boolean =
         node.children.isNotEmpty() && (node.children[0].isArray || node.children[0].type == "Array")
 

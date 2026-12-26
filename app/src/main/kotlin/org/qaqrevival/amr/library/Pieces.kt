@@ -2,11 +2,13 @@ package org.qaqrevival.amr.library
 
 import org.qaqrevival.amr.core.Hashes
 import org.qaqrevival.amr.unity.bundle.BundleFile
+import org.qaqrevival.amr.unity.bundle.BundleOutput
 import org.qaqrevival.amr.unity.io.UnityFormatException
 import org.qaqrevival.amr.unity.merge.BundleMerger
 import org.qaqrevival.amr.unity.merge.BundleParts
 import java.io.File
 import java.io.IOException
+import java.security.MessageDigest
 
 /**
  * One version an imported file becomes.
@@ -56,15 +58,20 @@ object Pieces {
 
     /** Takes ownership of the already decoded bundle. */
     fun cut(source: ModInfo, opened: BundleFile, pieces: List<Piece>, write: (ModInfo, ByteArray) -> Unit) {
-        val cutter = BundleMerger.Cutter(opened, consume = true)
+        writeCuts(source, BundleMerger.Cutter(opened, consume = true), pieces) { info, data -> write(info, data.toByteArray()) }
+    }
+
+    internal fun writeCuts(source: ModInfo, cutter: BundleMerger.Cutter, pieces: List<Piece>, write: (ModInfo, BundleOutput) -> Unit) {
+        val sha = MessageDigest.getInstance("SHA-1")
+        val md = MessageDigest.getInstance("MD5")
         for (piece in pieces) {
-            val slice = cutter.cut(piece.parts.toSet())
-            val sha1 = Hashes.sha1(slice)
+            val slice = cutter.cutOutput(piece.parts.toSet())
+            val sha1 = Hashes.hex(slice.digest(sha))
             write(
                 source.copy(
                     id = id(source.id, piece.parts),
                     file = source.file.copy(
-                        size = slice.size.toLong(), sha1 = sha1, md5 = Hashes.md5(slice), delta = piece.delta,
+                        size = slice.size.toLong(), sha1 = sha1, md5 = Hashes.hex(slice.digest(md)), delta = piece.delta,
                         replaced = piece.delta.orEmpty().size, added = 0, identical = 0,
                     ),
                     parts = piece.parts, cut = true, pending = false,

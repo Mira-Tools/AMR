@@ -4,6 +4,7 @@ import org.qaqrevival.amr.unity.assets.BundleContents
 import org.qaqrevival.amr.unity.assets.SpineEntry
 import org.qaqrevival.amr.unity.assets.TextureData
 import org.qaqrevival.amr.unity.assets.TextureFormat
+import org.qaqrevival.amr.unity.assets.TextureQuality
 import org.qaqrevival.amr.unity.merge.PartDifferences.Side
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -63,7 +64,7 @@ class TextureReview(
         var primary = false
         for ((index, option) in options.withIndex()) {
             check()
-            val match = matchPage(index, codec, check) ?: return ImportMatch.DISTINCT
+            val match = matchPage(index, codec, exact, check) ?: return ImportMatch.DISTINCT
             if (match != ImportMatch.EXACT) exact = false
             val main = story || option.first.primary && option.role != org.qaqrevival.amr.unity.assets.SpineRole.PORTRAIT
             if (main) {
@@ -79,8 +80,19 @@ class TextureReview(
     }
 
     /** Release both surfaces before decoding the next page of a multi-page animation. */
-    private fun matchPage(index: Int, codec: TextureCodec, check: () -> Unit): ImportMatch? {
+    private fun matchPage(index: Int, codec: TextureCodec, exact: Boolean, check: () -> Unit): ImportMatch? {
         val option = options[index]
+        val peer = right ?: return null
+        val first = option.first
+        val second = option.second ?: return null
+        // If automatic deduplication is already ruled out, equal encoded
+        // pages (including both masks) need no full-size pixel comparison.
+        if (!option.layoutChanged && left.index != null && peer.index != null &&
+            first.pair.premultiplied == second.pair.premultiplied &&
+            (!exact || left.dimensions(first.id).let { it.first.toLong() * it.second > TextureQuality.MAX_PIXELS }) &&
+            (first.mask == null) == (second.mask == null) &&
+            left.sameImage(first.id, peer, second.id, check) &&
+            (first.mask == null || left.sameImage(first.mask, peer, second.mask!!, check))) return ImportMatch.SIMILAR
         val pair = load(index, codec, check) ?: return null
         if (option.layoutChanged && VisualMatch.repacked(pair.before, pair.after,
                 option.first.atlas?.value, option.second?.atlas?.value)) return ImportMatch.SIMILAR

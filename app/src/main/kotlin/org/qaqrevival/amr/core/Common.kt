@@ -59,10 +59,12 @@ fun formatBytes(bytes: Long): String {
 }
 
 /** Writes [file] through a sibling temp file so readers never see half a file. */
-fun File.writeAtomically(bytes: ByteArray) {
+fun File.writeAtomically(bytes: ByteArray) = writeAtomically { it.write(bytes) }
+
+internal fun File.writeAtomically(write: (java.io.OutputStream) -> Unit) {
     parentFile?.mkdirs()
     val temp = File(parentFile, ".$name.tmp")
-    temp.writeBytes(bytes)
+    temp.outputStream().use(write)
     if (!temp.renameTo(this)) {
         delete()
         if (!temp.renameTo(this)) throw java.io.IOException("Cannot write $path")

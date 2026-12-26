@@ -107,7 +107,7 @@ object Textures {
         extract(file, pathId, resources, emptyMap())
 
     internal fun extract(file: SerializedFile, pathId: Long, resources: Map<String, ByteArray>,
-                         slices: Map<StreamRange, ByteArray>): TextureData? {
+                         slices: Map<StreamRange, ByteArray>, index: IndexedBundle? = null): TextureData? {
         val info = file.objects.firstOrNull { it.pathId == pathId && it.classId == ClassId.TEXTURE_2D } ?: return null
         val parsed = ParsedObject(file, info)
         if (parsed.tree == null) return null
@@ -121,11 +121,12 @@ object Textures {
             is ByteArray -> ByteRegion(image)
             else -> null
         }
-        val data = if (inline != null && inline.size > 0) inline else {
+        val data = inline?.takeIf { it.size > 0 } ?: index?.inline(pathId)?.let { ByteRegion(it) } ?: run {
             val ref = StreamRefs.find(parsed.tree.root, value).firstOrNull() ?: return null
             val source = resources[ref.nodeName]
             if (source == null) {
-                ByteRegion(slices[StreamRange(ref.nodeName, ref.offset, ref.size)] ?: return null)
+                val range = StreamRange(ref.nodeName, ref.offset, ref.size)
+                ByteRegion(slices[range] ?: index?.bytes(range) ?: return null)
             } else {
                 if (ref.size <= 0 || ref.offset < 0 || ref.offset > source.size - ref.size) return null
                 ByteRegion(source, ref.offset.toInt(), ref.size.toInt())

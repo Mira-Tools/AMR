@@ -12,7 +12,8 @@ object PartDifferences {
     data class Finding(val name: String, val result: Result, val sizes: String = "")
 
     internal class Side(val file: SerializedFile, contents: BundleContents, key: String?) {
-        val pages = Pages(file, contents.resources, contents.slices)
+        val index = contents.index
+        val pages = Pages(file, contents.resources, contents.slices, contents.index)
         val parts = BundleParts.read(file)
         val selected = if (key == null) pages.names.keys else parts?.objects?.get(key).orEmpty()
         val textures = selected.intersect(pages.names.keys)
@@ -21,6 +22,16 @@ object PartDifferences {
         fun dimensions(id: Long): Pair<Int, Int> {
             val v = ParsedObject(file, file.objectByPathId(id)!!).metadata
             return v.int("m_Width") to v.int("m_Height")
+        }
+
+        fun sameImage(id: Long, peer: Side, other: Long, check: () -> Unit): Boolean {
+            val a = index ?: return false
+            val b = peer.index ?: return false
+            val left = ParsedObject(file, file.objectByPathId(id) ?: return false).metadata
+            val right = ParsedObject(peer.file, peer.file.objectByPathId(other) ?: return false).metadata
+            if (left.int("m_Width") != right.int("m_Width") || left.int("m_Height") != right.int("m_Height") ||
+                left.int("m_TextureFormat") != right.int("m_TextureFormat")) return false
+            return a.sameImage(id, b, other, check)
         }
 
         fun incomplete() = colors.isEmpty() || !colors.values.flatMap { it.ids }.containsAll(textures) ||

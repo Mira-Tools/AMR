@@ -13,7 +13,7 @@ import java.io.OutputStream
 import java.io.RandomAccessFile
 import java.security.MessageDigest
 
-internal data class StreamRange(val path: String, val offset: Long, val size: Long)
+internal data class StreamRange(val path: String, val offset: Long, val size: Long, val serialized: Boolean = false)
 
 /** The exact bytes to install, in file order. Stored blocks may borrow their input
  * until the write completes. Only callers needing a contiguous file pay for one. */
@@ -47,6 +47,9 @@ class BundleNode(
     var flags: Int,
     var data: ByteArray,
 ) {
+    /** Directory size, also available when a file-backed read skips the node. */
+    internal var expandedSize = data.size
+
     /** Flag 4 marks SerializedFiles. */
     val isSerializedFile: Boolean get() = flags and 4 != 0
 
@@ -264,6 +267,13 @@ class BundleFile(
             return ranges.indices.associate { ranges[it] to bundle.nodes[it].data }
         }
 
+        internal fun readRanges(file: File, ranges: List<StreamRange>, scratch: BundleInput.Scratch): List<ByteArray> {
+            if (ranges.isEmpty()) return emptyList()
+            return RandomAccessFile(file, "r").use {
+                read(BundleInput(it, scratch), null, ranges = ranges).nodes.map { node -> node.data }
+            }
+        }
+
         /** Re-read the emitted archive, checking serialized nodes against their
          * source ranges without retaining another uncompressed copy. */
         internal fun verifyNodes(output: BundleOutput, expected: Map<String, List<ByteRegion>>): Int {
@@ -275,7 +285,25 @@ class BundleFile(
             return result.nodes.size
         }
 
-        private class Check(private val parts: List<ByteRegion>) {
+        private fun interface Sink {
+            fun accept(block: ByteArray, start: Int, position: Int, length: Int)
+        }
+
+        /** Consume one stream in order without making a full copy of it. */
+        internal fun visit(file: File, range: StreamRange, scratch: BundleInput.Scratch, consume: (ByteArray, Int, Int) -> Unit) {
+            var seen = 0
+            val sink = Sink { data, at, offset, size ->
+                if (offset != seen) throw UnityFormatException("Non-contiguous stream")
+                consume(data, at, size)
+                seen += size
+            }
+            RandomAccessFile(file, "r").use {
+                read(BundleInput(it, scratch), null, mapOf(range.path to sink), listOf(range))
+            }
+            if (seen.toLong() != range.size) throw UnityFormatException("Incomplete stream")
+        }
+
+        private class Check(private val parts: List<ByteRegion>) : Sink {
             val size = parts.sumOf { it.size }
             var seen = 0
             private var part = 0
@@ -283,7 +311,7 @@ class BundleFile(
             private val compare = ByteArray(DEFAULT_BLOCK_SIZE)
             private var stored: ByteArray? = null
 
-            fun accept(block: ByteArray, start: Int, position: Int, length: Int) {
+            override fun accept(block: ByteArray, start: Int, position: Int, length: Int) {
                 if (seen != position || length > size - seen) throw UnityFormatException("Bad serialized node range")
                 var at = start
                 while (at < start + length) {
@@ -316,7 +344,7 @@ class BundleFile(
         }
 
         private fun read(
-            input: BundleInput, skip: ((String, Int) -> Boolean)?, checks: Map<String, Check>? = null,
+            input: BundleInput, skip: ((String, Int) -> Boolean)?, checks: Map<String, Sink>? = null,
             ranges: List<StreamRange>? = null, retained: Long = 0,
         ): BundleFile {
             val reader = input.header()
@@ -359,9 +387,10 @@ class BundleFile(
                 Entry(infoReader.i64(), infoReader.i64(), infoReader.i32(), infoReader.cstring())
             }
             val entries = if (ranges == null) directory else {
-                val sources = directory.filter { it.flags and 4 == 0 }.associateBy { it.path }
+                val sources = directory.associateBy { it.path }
                 ranges.map { range ->
                     val node = sources[range.path] ?: throw UnityFormatException("Unknown stream")
+                    if ((node.flags and 4 != 0) != range.serialized) throw UnityFormatException("Unexpected node type")
                     if (range.offset < 0 || range.size <= 0 || range.size > node.size || range.offset > node.size - range.size)
                         throw UnityFormatException("Stream outside resource")
                     node.copy(offset = node.offset + range.offset, size = range.size)
@@ -386,7 +415,9 @@ class BundleFile(
             if (requested > Runtime.getRuntime().maxMemory() * 7 / 8)
                 throw UnityFormatException("Bundle nodes exceed memory budget ($requested bytes)")
             val nodes = entries.mapIndexed { i, entry ->
-                BundleNode(entry.path, entry.flags, ByteArray(if (checks == null) sizes[i] else 0))
+                BundleNode(entry.path, entry.flags, ByteArray(if (checks == null) sizes[i] else 0)).also {
+                    it.expandedSize = entry.size.toInt()
+                }
             }.toMutableList()
             // Every block goes straight into the nodes it belongs to; the data is never held as one stream beside them.
             var out = 0L
@@ -413,7 +444,18 @@ class BundleFile(
                     when (type) {
                         CompressionType.NONE -> {
                             if (packed != size) throw UnityFormatException("Stored block size mismatch")
-                            if (checks != null) {
+                            if (checks != null && ranges != null) {
+                                val scratch = input.buffer(DEFAULT_BLOCK_SIZE)
+                                val entry = entries.single()
+                                var start = maxOf(out, entry.offset)
+                                val stop = minOf(end, entry.offset + entry.size)
+                                while (start < stop) {
+                                    val count = minOf(stop - start, scratch.size.toLong()).toInt()
+                                    input.copy(position + (start - out).toInt(), scratch, 0, count)
+                                    copyRange(scratch, 0, start, count)
+                                    start += count
+                                }
+                            } else if (checks != null) {
                                 val block = input.block(position, packed)
                                 copyRange(block.bytes, block.offset, out, size)
                             } else for (k in wanted) {

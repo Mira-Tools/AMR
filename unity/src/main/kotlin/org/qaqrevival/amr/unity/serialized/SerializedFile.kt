@@ -330,6 +330,37 @@ class SerializedFile(
         fun readSelected(bytes: ByteArray, retain: (classId: Int, pathId: Long, start: Int, size: Int) -> Boolean): SerializedFile =
             parse(bytes, borrow = false, retain = retain)
 
+        /** The directory and object table precede the first payload. */
+        internal fun headerSize(prefix: ByteArray): Int {
+            val reader = ByteReader(prefix, bigEndian = true)
+            reader.skip(8)
+            if (reader.i32() < 22) return reader.i32()
+            reader.skip(20)
+            val offset = reader.i64()
+            if (offset !in 48L..Int.MAX_VALUE.toLong()) throw UnityFormatException("Bad serialized data offset")
+            return offset.toInt()
+        }
+
+        internal fun readTable(header: ByteArray, size: Int, visit: (Int, Long, Int, Int) -> Unit): SerializedFile =
+            parse(header, borrow = false, length = size, region = { _, _ -> ByteRegion(ByteArray(0)) }) { type, id, start, count ->
+                visit(type, id, start, count)
+                true
+            }
+
+        /** Reparse the written table against the exact object ranges given to
+         * the block writer. No second uncompressed node is needed for verification. */
+        internal fun viewSegments(parts: List<ByteRegion>): SerializedFile {
+            var next = 1
+            var position = parts.first().size
+            return parse(parts.first().bytes, false, parts.sumOf { it.size }, region = { start, size ->
+                if (position % 8 != 0) position += parts[next++].size
+                val data = parts[next++]
+                if (position != start || data.size != size) throw UnityFormatException("Invalid serialized object span")
+                position += size
+                data
+            }) { _, _, _, _ -> true }
+        }
+
         /** Read just the emitted header and object table. Payloads follow in separate segments. */
         internal fun inspectLayout(header: ByteArray, size: Int, visit: (Long, Int, Int) -> Unit) {
             parse(header, borrow = false, length = size) { _, id, start, count ->
@@ -338,7 +369,8 @@ class SerializedFile(
             }
         }
 
-        private fun parse(bytes: ByteArray, borrow: Boolean, length: Int = bytes.size, retain: (Int, Long, Int, Int) -> Boolean): SerializedFile {
+        private fun parse(bytes: ByteArray, borrow: Boolean, length: Int = bytes.size, region: ((Int, Int) -> ByteRegion)? = null,
+                          retain: (Int, Long, Int, Int) -> Boolean): SerializedFile {
             val reader = ByteReader(bytes, bigEndian = true)
             var metadataSize = reader.u32()
             var fileSize = reader.u32()
@@ -391,7 +423,8 @@ class SerializedFile(
                 if (start < 0 || from < 0 || from > length - size) throw UnityFormatException("Object $pathId outside file")
                 if (retain(classId, pathId, from.toInt(), size.toInt())) objects += ObjectInfo(
                     pathId, typeId, classId,
-                    if (borrow) ByteRegion(bytes, from.toInt(), size.toInt())
+                    if (region != null) region(from.toInt(), size.toInt())
+                    else if (borrow) ByteRegion(bytes, from.toInt(), size.toInt())
                     else ByteRegion(bytes.copyOfRange(from.toInt(), (from + size).toInt())),
                     destroyed, script, stripped,
                 )

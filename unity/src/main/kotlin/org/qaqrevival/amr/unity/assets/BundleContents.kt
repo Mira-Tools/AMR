@@ -12,6 +12,7 @@ import org.qaqrevival.amr.unity.serialized.list
 import org.qaqrevival.amr.unity.serialized.long
 import org.qaqrevival.amr.unity.serialized.map
 import org.qaqrevival.amr.unity.serialized.string
+import java.io.File
 
 /** An object of the bundle: which serialized file and its path id. */
 data class ObjectRef(val file: Int, val pathId: Long)
@@ -116,6 +117,7 @@ class BundleContents private constructor(
     val texts: List<TextEntry>,
     val effectOnly: Boolean = false,
     internal val slices: Map<StreamRange, ByteArray> = emptyMap(),
+    internal val index: IndexedBundle? = null,
 ) {
     /** Byte payloads kept alive by a viewer. Compressed file length can undercount them by 10x. */
     val retainedBytes: Long = resources.values.sumOf { it.size.toLong() } + slices.values.sumOf { it.size.toLong() } +
@@ -129,7 +131,7 @@ class BundleContents private constructor(
         val edited = BundleContents(files, resources, assetBundleName,
             spines.filter { it.changedBy(ids) }, images.filter { it.texture.changedBy(ids) },
             sounds.filter { it.ref.pathId in ids }, faces.filter { it.changedBy(ids) },
-            texts.filter { it.ref.pathId in ids }, effectOnly, slices)
+            texts.filter { it.ref.pathId in ids }, effectOnly, slices, index)
         // Some edits (e.g. material parameters) have no standalone preview.
         return if (edited.isEmpty) this else edited
     }
@@ -175,7 +177,7 @@ class BundleContents private constructor(
 
     fun texture(ref: ObjectRef): TextureData? {
         val sf = files.getOrNull(ref.file) ?: return null
-        return runCatching { Textures.extract(sf, ref.pathId, resources, slices) }.getOrNull()
+        return runCatching { Textures.extract(sf, ref.pathId, resources, slices, index) }.getOrNull()
     }
 
     /** The clip's encoded data: an FSB5 bank for Unity's own clips. */
@@ -285,6 +287,14 @@ class BundleContents private constructor(
             return read(files, emptyMap(), slices = slices)
         }
 
+        /** Comparisons can outlive the importer. Reopen only the requested
+         * texture ranges, without keeping a file descriptor or decoded bank. */
+        fun forReview(file: File): BundleContents {
+            val index = IndexedBundle.open(file, review = true)
+                ?: return read(BundleFile.read(file), consume = true)
+            return read(listOf(index.assets), emptyMap(), index = index)
+        }
+
         fun read(bundle: BundleFile, consume: Boolean = false): BundleContents {
             val files = bundle.serializedNodes.mapNotNull { node ->
                 val file = try { SerializedFile.view(node.data) } catch (_: Exception) { null }
@@ -309,6 +319,7 @@ class BundleContents private constructor(
         internal fun read(
             files: List<SerializedFile>, resources: Map<String, ByteArray>, keepCompanions: Boolean = false,
             slices: Map<StreamRange, ByteArray> = emptyMap(),
+            index: IndexedBundle? = null,
         ): BundleContents {
             val textures = LinkedHashMap<ObjectRef, Tex>()
             val materials = HashMap<ObjectRef, Mat>()
@@ -660,7 +671,7 @@ class BundleContents private constructor(
             images.sortWith(compareByDescending<ImageEntry> { it.primary }.thenByDescending { it.width.toLong() * it.height })
 
             val texts = textAssets.filter { it.key !in usedTexts }.map { (ref, t) -> TextEntry(t.first, ref, t.second) }
-            val contents = BundleContents(files, resources, abName, spines, images, sounds.sortedBy { it.name }, faces, texts, slices = slices)
+            val contents = BundleContents(files, resources, abName, spines, images, sounds.sortedBy { it.name }, faces, texts, slices = slices, index = index)
             return if (spines.any { it.pages.isEmpty() }) contents.withNamedPages(textures.values.map { Triple(it.ref, it.name, it.width to it.height) }, alphaOf) else contents
         }
 
@@ -680,7 +691,7 @@ class BundleContents private constructor(
                 SpineEntry(spine.name, spine.role, spine.skel, spine.atlas, pages, spine.defaultAnimation, spine.view)
             }
             val pageRefs = filled.flatMap { s -> s.pages.flatMap { listOfNotNull(it?.color, it?.alpha) } }.toSet()
-            return BundleContents(files, resources, assetBundleName, filled, images.filter { it.texture.color !in pageRefs }, sounds, faces, texts, slices = slices)
+            return BundleContents(files, resources, assetBundleName, filled, images.filter { it.texture.color !in pageRefs }, sounds, faces, texts, slices = slices, index = index)
         }
 
         /**

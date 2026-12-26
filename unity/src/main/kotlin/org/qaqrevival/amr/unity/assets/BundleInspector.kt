@@ -46,7 +46,9 @@ class BundleSummary(
 }
 
 object BundleInspector {
-    fun summarize(bundle: BundleFile): BundleSummary {
+    fun summarize(bundle: BundleFile): BundleSummary = summarize(bundle, null)
+
+    internal fun summarize(bundle: BundleFile, indexed: SerializedFile?): BundleSummary {
         var abName: String? = null
         val containers = ArrayList<String>()
         val textures = ArrayList<BundleSummary.TextureEntry>()
@@ -57,7 +59,7 @@ object BundleInspector {
         var trees = true
         val files = ArrayList<String>()
         for (node in bundle.serializedNodes) {
-            val sf = runCatching { SerializedFile.view(node.data) }.getOrNull() ?: continue
+            val sf = indexed ?: runCatching { SerializedFile.view(node.data) }.getOrNull() ?: continue
             files += node.path
             unity = sf.unityVersion
             platform = sf.targetPlatform

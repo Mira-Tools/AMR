@@ -13,6 +13,7 @@ import org.qaqrevival.amr.unity.assets.TextureFormat
 import org.qaqrevival.amr.unity.assets.Textures
 import org.qaqrevival.amr.unity.assets.resourceMap
 import org.qaqrevival.amr.unity.bundle.BundleFile
+import org.qaqrevival.amr.unity.merge.ImportBundle
 import org.qaqrevival.amr.unity.serialized.SerializedFile
 import org.qaqrevival.amr.viewer.SpineSnapshot
 import org.qaqrevival.amr.viewer.ViewerDecode
@@ -39,9 +40,12 @@ object PreviewRenderer {
      * mod changes comes first: two mods for the same album that differ elsewhere would otherwise
      * both show its first picture, unchanged in either.
      */
-    fun render(bundle: BundleFile, limit: Int, media: ViewerMedia, changed: Set<Long> = emptySet(), textureOnly: Boolean = false): List<Bitmap> {
-        val contents = if (textureOnly) BundleContents.readTexturePatch(bundle, changed)
-            else runCatching { BundleContents.read(bundle) }.getOrNull() ?: return renderTextures(bundle, limit)
+    fun render(bundle: BundleFile, limit: Int, media: ViewerMedia, changed: Set<Long> = emptySet(), textureOnly: Boolean = false) =
+        render(ImportBundle(bundle), limit, media, changed, textureOnly)
+
+    fun render(bundle: ImportBundle, limit: Int, media: ViewerMedia, changed: Set<Long>, textureOnly: Boolean): List<Bitmap> {
+        val contents = if (textureOnly) BundleContents.readTexturePatch(bundle.full(), changed)
+            else runCatching { bundle.contents() }.getOrNull() ?: return renderTextures(bundle.full(), limit)
         val results = ArrayList<Bitmap>()
         fun spines(roles: Set<SpineRole>, changedOnly: Boolean = false) {
             for (entry in contents.spines.filter { it.role in roles }) {
@@ -66,7 +70,7 @@ object PreviewRenderer {
             runCatching { ViewerDecode.image(contents, set.body, MAX_SIDE, media) }.getOrNull()?.asAndroidBitmap()?.let { results += it }
         }
         if (results.isEmpty()) spines(setOf(SpineRole.FRONT, SpineRole.BATTLE, SpineRole.BASE, SpineRole.OTHER))
-        return results.ifEmpty { if (!textureOnly && contents.spines.isEmpty()) renderTextures(bundle, limit) else emptyList() }
+        return results.ifEmpty { if (!textureOnly && contents.spines.isEmpty()) renderTextures(bundle.full(), limit) else emptyList() }
     }
 
     /** Picks the most illustration-like textures of [bundle] and renders up to [limit] of them. */

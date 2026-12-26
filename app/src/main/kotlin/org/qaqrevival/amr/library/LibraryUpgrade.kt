@@ -10,6 +10,7 @@ import org.qaqrevival.amr.core.writeAtomically
 import org.qaqrevival.amr.core.writeTextAtomically
 import org.qaqrevival.amr.engine.Progress
 import org.qaqrevival.amr.unity.bundle.BundleFile
+import org.qaqrevival.amr.unity.merge.BundleMerger
 import org.qaqrevival.amr.unity.merge.BundleParts
 import java.io.File
 import java.io.IOException
@@ -209,10 +210,11 @@ class LibraryUpgrade(
     private fun cut(mod: OldMod, file: ModFile, name: String, original: File, step: FilePlan, supplied: List<File>) {
         val places = step.versions.associateBy { it.id }
         val pieces = step.versions.map { Piece(it.parts, it.delta, cut = true) }
-        Pieces.cut(source(mod, file, origin(mod, file), name), BundleFile.read(original), pieces) { version, bytes ->
+        val cutter = BundleMerger.Cutter.open(original)
+        Pieces.writeCuts(source(mod, file, origin(mod, file), name), cutter, pieces) { version, output ->
             val target = File(library.root, places.getValue(version.id).folder)
-            if (complete(target, name)) return@cut
-            File(target, name).writeAtomically(bytes)
+            if (complete(target, name)) return@writeCuts
+            File(target, name).writeAtomically(output::writeTo)
             for (picture in supplied) picture.copyTo(File(target, "${ModLibrary.PREVIEWS}/${picture.name}"), overwrite = true)
             write(File(target, Shelf.RECORD), ModInfo.serializer(), version.copy(previews = supplied.map { it.name }))
         }
