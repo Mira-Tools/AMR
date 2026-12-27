@@ -37,28 +37,31 @@ internal object SkeletonVersion {
     fun forGame(script: ByteRegion, original: ByteRegion): ByteArray? {
         val target = header(original) ?: return null
         val source = header(script)
-        if (source == null || source.json != target.json)
+        if (source == null)
             throw UnityFormatException("Incompatible Spine format for game version ${target.version}")
         if (source.version == target.version) return null
         if (!supported(target.version) || !supported(source.version))
             throw UnityFormatException("Unsupported Spine conversion ${source.version} -> ${target.version}")
 
-        fun validate(region: ByteRegion) {
-            if (source.json) SkeletonJson(null).read(String(region.bytes, region.offset, region.size, Charsets.UTF_8))
+        fun validate(region: ByteRegion, header: Header) {
+            if (header.json) SkeletonJson(null).read(String(region.bytes, region.offset, region.size, Charsets.UTF_8))
             else SkeletonBinary(null).read(region.bytes.copyOfRange(region.offset, region.offset + region.size), requireComplete = true)
         }
         try {
-            validate(script)
-            if (target.version.startsWith("4.")) validate(original)
+            validate(script, source)
+            if (target.version.startsWith("4.")) validate(original, target)
         } catch (e: Exception) {
             throw UnityFormatException("Incompatible Spine ${source.version} -> ${target.version}", e)
         }
-        // Copy the original version including its binary length prefix. All
-        // other bytes (including the Mod's hash and animation keys) stay put.
-        val tail = source.start + target.end - target.start
+        // A .skel may contain JSON even when its counterpart is binary. Keep
+        // the Mod's encoding and write the game version in that encoding.
+        val version = target.version.encodeToByteArray()
+        if (!source.json && version.size >= 127) throw UnityFormatException("Invalid Spine version length")
+        val tag = if (source.json) version else byteArrayOf((version.size + 1).toByte()) + version
+        val tail = source.start + tag.size
         val result = ByteArray(tail + script.size - source.end)
         script.bytes.copyInto(result, 0, script.offset, script.offset + source.start)
-        original.bytes.copyInto(result, source.start, original.offset + target.start, original.offset + target.end)
+        tag.copyInto(result, source.start)
         script.bytes.copyInto(result, tail, script.offset + source.end, script.offset + script.size)
         return result
     }

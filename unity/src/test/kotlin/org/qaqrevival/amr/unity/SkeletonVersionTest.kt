@@ -60,6 +60,17 @@ class SkeletonVersionTest {
         }
     }
 
+    @Test
+    fun versionComesFromTheGameAndEncodingFromTheMod() {
+        fun json(version: String) = """{"skeleton":{"spine":"$version"},"bones":[{"name":"root"}]}""".encodeToByteArray()
+        fun match(mod: ByteArray, game: ByteArray) = SkeletonVersion.forGame(ByteRegion(mod), ByteRegion(game))
+        assertNull(match(json("3.8.99"), binary("3.8.99")))
+        assertNull(match(binary("3.8.99"), json("3.8.99")))
+        assertArrayEquals(json("3.8.9"), match(json("4.3.17"), binary("3.8.9")))
+        assertArrayEquals(binary("3.8.9"), match(binary("4.3.17"), json("3.8.9")))
+        assertThrows(UnityFormatException::class.java) { match(byteArrayOf(0), binary("3.8.99")) }
+    }
+
     /** Optional real pair under -Pamr.samples, with a 4.3-tagged .skel and the matching game bundle. */
     @Test
     fun animatedModSurvivesTheFinalBundleRoundTrip() {
