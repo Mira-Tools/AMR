@@ -391,6 +391,7 @@
     <string name="sync_check_lists_failed">Updating the resource lists failed</string>
     <string name="sync_backup_missing">The backup of the original file is missing; repair the resources in the game, then choose again</string>
     <string name="sync_original_missing">Original file %1$s not found</string>
+    <string name="sync_pending_update">%1$s has not finished updating. Finish downloading or repair resources in the game first.</string>
     <string name="extract_not_archive">Not a supported archive</string>
     <string name="extract_too_many_files">The archive contains too many files</string>
     <string name="extract_too_large">The archive is too large when extracted</string>

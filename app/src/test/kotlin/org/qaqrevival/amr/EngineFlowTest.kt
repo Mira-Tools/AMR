@@ -294,6 +294,61 @@ class EngineFlowTest {
     }
 
     @Test
+    fun inPlaceUpdateKeepsTheHelperOwnerAndRefreshesBothLists() = runBlocking {
+        val server = GameServer.OFFICIAL
+        val paths = GamePaths(server, File(tmp, "storage").absolutePath)
+        val logical = "skinpack/char_002_amiya.ab"
+        val path = paths.bundle(logical)
+        val fs = OwnedFs()
+        val library = ModLibrary(File(tmp, "library"), File(tmp, "state/parts.json"))
+        library.load()
+        val mod = byteArrayOf(3, 4)
+        library.add(ModInfo("m", "M", file = ModFile("m.ab", logical, FileKind.RAW, mod.size.toLong(),
+            Hashes.sha1(mod), Hashes.md5(mod))), mod)
+        library.choose(listOf("m"))
+        val store = AppliedStore(File(tmp, "applied"))
+        val backups = BackupStore(File(tmp, "backups"))
+        val engine = ApplyEngine(library, backups, store, OperationLog(File(tmp, "log"))) { id, _ -> "text$id" }
+        val hot = File(paths.hotUpdateList)
+        val stored = File(paths.persistentResList)
+        fun session() = GameSession(server, null, fs, GameIndex.parse(hot.readText(), stored.readText()), paths)
+        writeGame(paths, logical, byteArrayOf(1), "v1")
+        stored.writeText(hot.readText())
+        assertEquals(listOf(logical), engine.sync(session(), library.chosen()).written)
+        val before = store.load(server)
+        val record = before.bundles.getValue(logical)
+        val oldList = stored.readText()
+        val fresh = byteArrayOf(5, 6)
+        val next = oldList.replace("v1", "v2").replace("\"hash\":\"x\"", "\"hash\":\"y\"")
+            .replace(record.outputMd5, Hashes.md5(fresh))
+        hot.writeText(next)
+        // The old output is still there. Do not patch away the pending download or restore v1.
+        assertTrue(engine.check(session(), library.chosen()).needsRepair)
+        assertEquals(setOf(logical), engine.sync(session(), library.chosen(), repair = true).rejected)
+        assertEquals(setOf(logical), engine.restoreAll(session()).rejected)
+        assertEquals(next, hot.readText())
+        assertEquals(oldList, stored.readText())
+        assertArrayEquals(mod, File(path).readBytes())
+
+        // Simulate an upgrade from a record without a content hash. Even size, owner and mtime agree.
+        store.save(server, before.copy(bundles = mapOf(logical to record.copy(revision = null))))
+        stored.writeText(next)
+        File(path).writeBytes(fresh)
+        assertTrue(File(path).setLastModified(record.outputModified))
+        assertEquals(2000, fs.stat(path)!!.owner)
+        val updated = session()
+        assertEquals(listOf(logical), engine.check(updated, library.chosen()).overwritten)
+        assertArrayEquals(fresh, engine.pristineOriginal(updated, updated.index.resolve(logical)!!, preview = true))
+        assertEquals(listOf(logical), engine.sync(updated, library.chosen(), repair = true).written)
+        assertEquals("y", store.load(server).bundles.getValue(logical).revision)
+        assertArrayEquals(fresh, backups.read(server, Hashes.md5(fresh)))
+        assertEquals(listOf(logical), engine.restoreAll(session()).restored)
+        assertArrayEquals(fresh, File(path).readBytes())
+        assertEquals(next, hot.readText())
+        assertEquals(next, stored.readText())
+    }
+
+    @Test
     fun enableUpdateRepairDisable() = runBlocking {
         assumeTrue("set -Pamr.bundles to run", bundles != null)
         val source = File(bundles, "skinpack/char_002_amiya.ab")
@@ -338,7 +393,8 @@ class EngineFlowTest {
 
         val log = OperationLog(File(tmp, "log.txt"))
         val engine = ApplyEngine(library, BackupStore(File(tmp, "backups")), AppliedStore(File(tmp, "state")), log) { id, _ -> "text$id" }
-        val fs = LocalFs()
+        // An in-place download changes the bytes, but keeps the helper's ownership.
+        val fs = OwnedFs()
         fun session() = GameSession(GameServer.OFFICIAL, null, fs, GameIndex.parse(File(gamePaths.hotUpdateList).readText()), gamePaths)
 
         // 1. Enable.
@@ -358,8 +414,9 @@ class EngineFlowTest {
         assertEquals(listOf(logical), report.overwritten)
 
         // 3. Repair lays the mod over the new file.
-        val repaired = engine.sync(session(), library.chosen(), force = setOf(logical))
+        val repaired = engine.sync(session(), library.chosen(), repair = true)
         assertTrue(repaired.errors.toString(), repaired.ok)
+        assertEquals(Hashes.md5(source.readBytes()), engine.appliedState(GameServer.OFFICIAL).bundles.getValue(logical).originalMd5)
         val merged = BundleFile.read(gameFile.readBytes())
         val mergedSf = SerializedFile.read(merged.serializedNodes.single().data)
         assertEquals(sf.objects.size, mergedSf.objects.size)

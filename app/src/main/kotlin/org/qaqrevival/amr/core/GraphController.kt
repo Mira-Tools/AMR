@@ -276,12 +276,7 @@ class GraphController(private val graph: AppGraph) : AmrController {
      * copy saved before the first one was. Looked up when read, so a switch made meanwhile counts.
      */
     private fun pristine(session: org.qaqrevival.amr.engine.GameSession, info: org.qaqrevival.amr.game.AbInfo): ByteArray? {
-        val record = graph.engine.appliedState(session.server).bundles[info.logical.lowercase()]
-        return when {
-            record == null -> session.originals.read(info)
-            record.originalLocation == org.qaqrevival.amr.engine.OriginalLocation.APK -> session.originals.readFromApk(info.name)
-            else -> graph.backups.read(session.server, record.originalMd5)
-        }
+        return graph.engine.pristineOriginal(session, info, preview = true)
     }
 
     override suspend fun partThumbnail(modId: String?, logical: String, key: String): File? {
@@ -302,7 +297,7 @@ class GraphController(private val graph: AppGraph) : AmrController {
             if (theme != null) partThumbnail(null, PartStill.THEME_GALLERY, "theme:$theme")?.let { return it }
         }
         val info = session.index.resolve(logical) ?: return null
-        val original = applied.value.bundles[logical.lowercase()]?.originalMd5 ?: info.md5
+        val original = applied.value.bundles[logical.lowercase()]?.takeIf { info.lists(it.outputMd5) }?.originalMd5 ?: info.md5
         val effects = effectReader(session, logical, true)
         val stamp = "game|${session.server.packageName}|$original" + if (effects == null) "" else "|effects:${session.index.versionId}"
         return graph.partThumbnails.get(stamp, key, effects) { pristine(session, info)?.let { BundleFile.read(it) } }
@@ -469,7 +464,7 @@ class GraphController(private val graph: AppGraph) : AmrController {
             val applied = withContext(Dispatchers.IO) { graph.engine.appliedState(session.server) }
             var complete = true
             val parts = gameInfos(session, operatorId).filter { ContentTypes.classify(it.first) in splittable }.flatMap { (logical, info) ->
-                val original = applied.bundles[logical]?.originalMd5 ?: info.md5
+                val original = applied.bundles[logical]?.takeIf { info.lists(it.outputMd5) }?.originalMd5 ?: info.md5
                 val keys = graph.parts.original("${session.server.packageName}|$original", logical) { pristine(session, info) }
                 if (keys == null) complete = false
                 keys.orEmpty().map { PartRef(logical, it) }

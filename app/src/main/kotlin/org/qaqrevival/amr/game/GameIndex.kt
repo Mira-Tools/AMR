@@ -30,6 +30,9 @@ data class AbInfo(
     val name: String, val md5: String, val size: Long, val stored: String = name, val storedMd5: String = md5,
     /** Installed byte count only when both game lists identify the same content revision. */
     val sameRevisionSize: Long? = null,
+    /** The game's content hash survives checklist edits, unlike md5 and abSize. */
+    val revision: String? = null,
+    val pendingDownload: Boolean = false,
 ) {
     /** Whether [digest] is a checksum the game itself has on record for this bundle. */
     fun lists(digest: String): Boolean = digest.equals(md5, true) || digest.equals(storedMd5, true)
@@ -116,30 +119,28 @@ class GameIndex(
             val version = root.versionId.orEmpty()
             val manifest = root.manifestName
             val entries = HashMap<String, AbInfo>(root.abInfos.size * 4 / 3 + 1)
-            val revisions = HashMap<String, String>()
             root.abInfos.forEach { item ->
                 val name = item?.name ?: return@forEach
                 if (!name.endsWith(".ab", true) && !name.endsWith(".bin", true) && name != manifest) return@forEach
-                val info = AbInfo(name, item.md5.orEmpty(), item.abSize ?: 0L)
+                val info = AbInfo(name, item.md5.orEmpty(), item.abSize ?: 0L, revision = item.hash?.takeIf { it.isNotBlank() })
                 val key = info.logical.lowercase()
                 entries[key] = info
-                if (key.startsWith("skinpack/") || key.startsWith("chararts/")) {
-                    item.hash?.takeIf { it.isNotBlank() }?.let { revisions[key] = it }
-                }
             }
             if (persistent != null) {
                 runCatching { readList(persistent).abInfos }.getOrNull()?.forEach { item ->
                     val name = item?.name ?: return@forEach
                     val key = LogicalPath.of(name).lowercase()
                     val listed = entries[key] ?: return@forEach
-                    val sameRevision = revisions[key]?.let { it == item.hash } == true
+                    val comparable = listed.revision != null && !item.hash.isNullOrBlank()
+                    val pending = comparable && listed.revision != item.hash
                     val storedMd5 = item.md5 ?: listed.md5
-                    val sameRevisionSize = if (sameRevision) item.abSize else null
-                    if (name == listed.stored && storedMd5 == listed.storedMd5 && sameRevisionSize == listed.sameRevisionSize) return@forEach
+                    val sameRevisionSize = if (comparable && !pending && (key.startsWith("skinpack/") || key.startsWith("chararts/"))) item.abSize else null
+                    if (name == listed.stored && storedMd5 == listed.storedMd5 && sameRevisionSize == listed.sameRevisionSize && pending == listed.pendingDownload) return@forEach
                     entries[key] = listed.copy(
                         stored = name,
                         storedMd5 = storedMd5,
                         sameRevisionSize = sameRevisionSize,
+                        pendingDownload = pending,
                     )
                 }
             }

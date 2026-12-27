@@ -131,8 +131,7 @@ class ApplyEngine(
         val desired = desiredLayers(chosen, session.index.versionId, selected)
         if (repair) progress.update(texts.get(R.string.op_check_mods), 0, 0)
         val modDigests = library.mods.value.flatMap { listOfNotNull(it.file.md5, it.info.from?.md5) }.filter { it.isNotEmpty() }.toSet()
-        // The game owns what it wrote. A file of another owner in its folder was put there by this
-        // app's helper (shell or root) or by another tool, and that holds whatever became of the records.
+        // Ownership can identify interrupted writes, but an in-place game update keeps the old owner.
         val gameUid = runCatching { fs.stat(session.paths.bundles)?.owner }.getOrNull()?.takeIf { it >= 0 }
         val strangers = if (gameUid == null) emptyMap() else runCatching { strangers(session, gameUid, selected) }.getOrDefault(emptyMap())
         returned.keys.retainAll { key -> (selected != null && key !in selected) || strangers[key]?.modified == returned[key] }
@@ -209,6 +208,12 @@ class ApplyEngine(
                     }
                     continue
                 }
+                if (info.pendingDownload) {
+                    rejected += key
+                    skipped += texts.get(R.string.sync_pending_update, display)
+                    log.warn("${skipped.last()}\n${context()}", "Apply")
+                    continue
+                }
                 try {
                     val path = session.paths.bundle(info.stored)
                     val intact = record != null && isIntact(fs, path, info, record)
@@ -223,7 +228,7 @@ class ApplyEngine(
                             restored += display
                         } else if (record == null && foreign) {
                             // Left over. With its original in the backups it is put back; without, it is not this app's to judge.
-                            backedUp(session, info, null, saved)?.let { original ->
+                            interruptedOriginal(session, info, saved)?.let { original ->
                                 if (fs.md5(path) == original.md5) {
                                     strangers[key]?.let { returned[key] = it.modified }
                                 } else {
@@ -286,7 +291,7 @@ class ApplyEngine(
                     }
                     // The original is kept before the file that holds it is replaced.
                     if (!original.saved && original.location == OriginalLocation.DOWNLOADED) {
-                        backups.save(server, info.logical, info.stored, session.index.versionId, original.bytes, original.md5)
+                        backups.save(server, info.logical, info.stored, session.index.versionId, original.bytes, original.md5, info.revision)
                     }
                     fs.writeAtomic(path, output::writeTo)
                     returned.remove(key)
@@ -308,11 +313,13 @@ class ApplyEngine(
                         enhancedPages = built.enhanced,
                         enhancementVersion = if (enhance) 2 else 0,
                         excludedParts = excluded,
+                        revision = info.revision,
                     )
                     if (built.enhanced > 0) managed += key
                     listChanges[info.logical.lowercase()] = outMd5 to output.size.toLong()
                     written += display
                     log.info("${texts.get(R.string.logs_written)} · $display\n${context()}" +
+                        "\noriginalMd5=${original.md5} · revision=${info.revision} · saved=${original.saved}" +
                         "\nobjects=${built.types} · hdRequested=$enhance · enhancedPages=${built.enhanced}" +
                         "\n${output.size} bytes · $outMd5", "Apply")
                     if (built.warnings.isNotEmpty()) log.warn("$display\n${context()}\n${built.warnings.joinToString("\n")}", "Apply")
@@ -436,15 +443,18 @@ class ApplyEngine(
      * The unmodified game file for [info], for measuring what a mod changes: the backup when this
      * app has replaced the file, otherwise the current file unless it is itself a mod.
      */
-    fun pristineOriginal(session: GameSession, info: AbInfo): ByteArray? {
+    fun pristineOriginal(session: GameSession, info: AbInfo, preview: Boolean = false): ByteArray? {
+        if (info.pendingDownload) return null
         val record = applied.load(session.server).bundles[info.logical.lowercase()]
         val path = session.paths.bundle(info.stored)
         if (record != null && runCatching { isIntact(session.fs, path, info, record) }.getOrDefault(false)) {
             return runCatching { pristine(session, info, record).bytes }.getOrNull()
         }
         val bytes = session.originals.read(info) ?: return null
+        if (preview && record == null) return bytes
         val md5 = Hashes.md5(bytes)
-        if (library.mods.value.any { it.file.md5 == md5 || it.info.from?.md5 == md5 }) return null
+        if (md5 == record?.outputMd5) return null
+        if (!preview && library.mods.value.any { it.file.md5 == md5 || it.info.from?.md5 == md5 }) return null
         if (info.md5.isNotEmpty() && !info.lists(md5)) {
             // The game may keep a differently packed copy of the same content
             // (e.g. Logos). Never treat a helper/replacement file as the baseline.
@@ -495,11 +505,17 @@ class ApplyEngine(
         return if (layers.isEmpty()) pristine else build(session, pristine, layers, enhance = false).output?.toByteArray() ?: pristine
     }
 
+    private fun AppliedBundle.sameRevision(info: AbInfo): Boolean {
+        if (revision != null && info.revision != null) return revision == info.revision
+        // Older records have no content hash. A new checklist can precede the actual download.
+        return info.md5.isEmpty() || info.lists(outputMd5) || info.lists(originalMd5)
+    }
+
     private fun isIntact(fs: GameFs, path: String, info: AbInfo, record: AppliedBundle): Boolean {
-        if (record.physical != info.stored) return false
+        if (record.physical != info.stored || info.pendingDownload || !record.sameRevision(info)) return false
         val stat = fs.stat(path) ?: return false
         if (stat.size != record.outputSize) return false
-        if (record.outputModified != 0L && stat.modified == record.outputModified) return true
+        if (record.outputModified != 0L && stat.modified == record.outputModified && info.md5.equals(record.outputMd5, true)) return true
         return fs.md5(path) == record.outputMd5
     }
 
@@ -543,12 +559,10 @@ class ApplyEngine(
         return found
     }
 
-    /** The original of [info] from the backups: the one [record] names, else the newest kept under this resource version. */
-    private fun backedUp(session: GameSession, info: AbInfo, record: AppliedBundle?, saved: Map<String, List<BackupEntry>>): Original? {
-        if (record != null) {
-            backups.read(session.server, record.originalMd5)?.let { return Original(it, record.originalMd5, record.originalLocation, saved = true) }
-        }
-        val entry = saved[info.logical.lowercase()]?.maxByOrNull { it.savedAt } ?: return null
+    /** Only a missing record can be an interrupted write. Never fall back to a superseded record. */
+    private fun interruptedOriginal(session: GameSession, info: AbInfo, saved: Map<String, List<BackupEntry>>): Original? {
+        val entry = saved[info.logical.lowercase()]?.filter { it.revision == null || it.revision == info.revision }
+            ?.maxByOrNull { it.savedAt } ?: return null
         val bytes = backups.read(session.server, entry.md5) ?: return null
         return Original(bytes, entry.md5, OriginalLocation.DOWNLOADED, saved = true)
     }
@@ -567,15 +581,23 @@ class ApplyEngine(
         record: AppliedBundle?,
         saved: Map<String, List<BackupEntry>>,
     ): Original? {
+        fun verifyUpdate(md5: String) {
+            if (record != null && (md5 == record.outputMd5 || !record.sameRevision(info) && !info.lists(md5))) {
+                throw IOException(texts.get(R.string.sync_pending_update, info.logical))
+            }
+        }
         val fs = session.fs
         if (!fs.exists(path)) {
             val shipped = session.originals.readFromApk(info.name) ?: throw IOException(texts.get(R.string.sync_original_missing, info.name))
-            return Original(shipped, Hashes.md5(shipped), OriginalLocation.APK, saved = true)
+            val md5 = Hashes.md5(shipped)
+            verifyUpdate(md5)
+            return Original(shipped, md5, OriginalLocation.APK, saved = true)
         }
         // A file this app replaced and lost the record of still has its original in the backups.
-        if (foreign) backedUp(session, info, record, saved)?.let { return it }
+        if (foreign && record == null) interruptedOriginal(session, info, saved)?.let { return it }
         val bytes = fs.readBytes(path)
         val md5 = Hashes.md5(bytes)
+        verifyUpdate(md5)
         // A pack may carry the game's own files along; one that is byte for byte what the game has on
         // record is an original all the same. Anything else that is a mod's file, or that the game
         // did not write, is not.

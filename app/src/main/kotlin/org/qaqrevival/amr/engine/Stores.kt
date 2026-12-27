@@ -33,6 +33,7 @@ data class BackupEntry(
     val size: Long,
     val versionId: String,
     val savedAt: Long,
+    val revision: String? = null,
 )
 
 @Serializable
@@ -63,11 +64,11 @@ class BackupStore(private val root: File) {
     }
 
     @Synchronized
-    fun save(server: GameServer, logical: String, physical: String, versionId: String, bytes: ByteArray, md5: String = Hashes.md5(bytes)) {
+    fun save(server: GameServer, logical: String, physical: String, versionId: String, bytes: ByteArray, md5: String = Hashes.md5(bytes), revision: String? = null) {
         val file = fileOf(server, md5)
         if (!file.isFile || file.length() != bytes.size.toLong()) file.writeAtomically(bytes)
         val entries = entries(server).filter { it.md5 != md5 } +
-            BackupEntry(md5, logical, physical, bytes.size.toLong(), versionId, System.currentTimeMillis())
+            BackupEntry(md5, logical, physical, bytes.size.toLong(), versionId, System.currentTimeMillis(), revision)
         write(server, entries)
     }
 

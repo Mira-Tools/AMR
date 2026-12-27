@@ -26,6 +26,7 @@ data class AppliedBundle(
     val enhancedPages: Int = 0,
     val enhancementVersion: Int = 0,
     val excludedParts: Set<String> = emptySet(),
+    val revision: String? = null,
 )
 
 @Serializable

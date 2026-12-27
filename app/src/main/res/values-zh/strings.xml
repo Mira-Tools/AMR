@@ -390,6 +390,7 @@
     <string name="sync_check_lists_failed">更新校验清单失败</string>
     <string name="sync_backup_missing">原始文件的备份丢失，请在游戏内「修复资源」后重新选择</string>
     <string name="sync_original_missing">找不到原始文件 %1$s</string>
+    <string name="sync_pending_update">%1$s 的资源版本不一致，请先在游戏内完成下载或修复资源</string>
     <string name="extract_not_archive">不是支持的压缩包</string>
     <string name="extract_too_many_files">压缩包内文件过多</string>
     <string name="extract_too_large">压缩包解压后过大</string>
