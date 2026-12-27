@@ -60,8 +60,14 @@ internal class ApplySelections(private val library: ModLibrary) {
         }
     }
 
-    suspend fun clear() = lock.withLock {
-        library.choose(emptyList(), library.chosen().map { it.id })
+    /** Keep a rollback point per bundle until the original has been restored. */
+    suspend fun clear(): Map<String, Set<String>> = lock.withLock {
+        val chosen = library.chosen()
+        val held = chosen.groupBy { it.info.file.logical?.lowercase().orEmpty() }
+            .mapValues { (_, mods) -> mods.mapTo(hashSetOf()) { it.id } }
+        library.choose(emptyList(), chosen.map { it.id })
+        val previous = held + undo
         undo.clear()
+        previous
     }
 }

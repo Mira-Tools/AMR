@@ -92,6 +92,11 @@ class ApplyQueueTest {
             library.load()
             assertEquals(listOf("old"), library.chosen().map { it.id })
             assertTrue(selections.take(null).isEmpty())
+            library.choose(listOf("other"))
+            val restoring = selections.clear()
+            assertTrue(library.chosen().isEmpty())
+            selections.revert(restoring.filterKeys { it == second })
+            assertEquals(listOf("other"), library.chosen().map { it.id })
         } finally {
             root.deleteRecursively()
         }

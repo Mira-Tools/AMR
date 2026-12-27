@@ -66,7 +66,10 @@ class BackupStore(private val root: File) {
     @Synchronized
     fun save(server: GameServer, logical: String, physical: String, versionId: String, bytes: ByteArray, md5: String = Hashes.md5(bytes), revision: String? = null) {
         val file = fileOf(server, md5)
-        if (!file.isFile || file.length() != bytes.size.toLong()) file.writeAtomically(bytes)
+        // A same-size but damaged backup must not outlive the last pristine copy.
+        if (!file.isFile || file.length() != bytes.size.toLong() || Hashes.file("MD5", file) != md5) {
+            file.writeAtomically(bytes)
+        }
         val entries = entries(server).filter { it.md5 != md5 } +
             BackupEntry(md5, logical, physical, bytes.size.toLong(), versionId, System.currentTimeMillis(), revision)
         write(server, entries)

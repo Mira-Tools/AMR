@@ -49,6 +49,17 @@ class StoredNameTest {
     }
 
     @Test
+    fun aNewTagCanReuseTheSameFileButNeedsBothSizeAndDigest() {
+        val hot = """{"abInfos":[{"name":"chararts/a.ab","hash":"new","md5":"abcd","abSize":4}]}"""
+        val old = hot.replace("new", "old")
+        fun pending(text: String) = GameIndex.parse(hot, text).resolve("chararts/a.ab")!!.pendingDownload
+        assertEquals(false, pending(old))
+        assertEquals(true, pending(old.replace("abcd", "1234")))
+        assertEquals(true, pending(old.replace(":4", ":5")))
+        assertEquals(true, pending(old.replace(""""md5":"abcd",""", "")))
+    }
+
+    @Test
     fun bothListsArePatchedWhateverTheyCallTheBundle() {
         val changes = mapOf("avg/characters/avg_npc_962_1.ab" to ("new" to 99L))
         val (hotPatched, hotCount) = CheckLists.patchText(hot, changes)

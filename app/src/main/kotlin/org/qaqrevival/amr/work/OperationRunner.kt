@@ -340,8 +340,15 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
                 exclusive(title) { progress ->
                     val session = graph.games.session()
                     prepare(session)
-                    selections.clear()
-                    graph.engine.restoreAll(session, progress)
+                    val previous = selections.clear()
+                    val report = try {
+                        graph.engine.restoreAll(session, progress)
+                    } catch (e: Throwable) {
+                        selections.revert(previous)
+                        throw e
+                    }
+                    selections.revert(previous.filterKeys { it in report.rejected })
+                    report
                 }
             }.onSuccess { emit(summary(title, it)) }.onFailure { failure(title, it) }
         }

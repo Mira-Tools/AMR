@@ -228,6 +228,10 @@ class ApplyEngine(
                         if (record != null && intact) {
                             restore(session, info, record, listChanges, returned)
                             restored += display
+                        } else if (record != null && !record.sameRevision(info) && fs.md5(path) == record.outputMd5) {
+                            // Both lists can advance before the download replaces our output.
+                            // Keep its record and backup until the new original is available.
+                            throw IOException(texts.get(R.string.sync_pending_update, info.logical))
                         } else if (record == null && foreign) {
                             // Left over. With its original in the backups it is put back; without, it is not this app's to judge.
                             interruptedOriginal(session, info, saved)?.let { original ->
@@ -421,7 +425,7 @@ class ApplyEngine(
         )
     }
 
-    /** Puts every original back and forgets all records. */
+    /** Restore current originals and keep records of any files we could not restore. */
     suspend fun restoreAll(session: GameSession, progress: Progress = Progress { _, _, _ -> }): SyncReport =
         sync(session, emptyList(), emptySet(), progress, clearQuality = true)
 
@@ -512,6 +516,7 @@ class ApplyEngine(
     }
 
     private fun AppliedBundle.sameRevision(info: AbInfo): Boolean {
+        if (originalSize > 0 && info.size == originalSize && info.md5.equals(originalMd5, true)) return true
         if (revision != null && info.revision != null) return revision == info.revision
         // Older records have no content hash. A new checklist can precede the actual download.
         return info.md5.isEmpty() || info.lists(outputMd5) || info.lists(originalMd5)
@@ -613,7 +618,9 @@ class ApplyEngine(
 
     private fun restore(session: GameSession, info: AbInfo, record: AppliedBundle, changes: MutableMap<String, Pair<String, Long>>, returned: MutableMap<String, Long>) {
         if (record.originalLocation == OriginalLocation.APK) {
-            session.fs.delete(session.paths.bundle(info.stored))
+            if (!session.fs.delete(session.paths.bundle(info.stored))) {
+                throw IOException(texts.get(R.string.sync_failed_log, info.logical))
+            }
             log.info("${texts.get(R.string.logs_restored)} · APK\n${session.paths.bundle(info.stored)}\n${record.layers}", "Restore")
             returned.remove(info.logical.lowercase())
             changes[info.logical.lowercase()] = record.originalMd5 to record.originalSize

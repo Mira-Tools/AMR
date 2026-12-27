@@ -30,7 +30,7 @@ data class AbInfo(
     val name: String, val md5: String, val size: Long, val stored: String = name, val storedMd5: String = md5,
     /** Installed byte count only when both game lists identify the same content revision. */
     val sameRevisionSize: Long? = null,
-    /** The game's content hash survives checklist edits, unlike md5 and abSize. */
+    /** The game's revision tag survives checklist edits, unlike md5 and abSize. */
     val revision: String? = null,
     val pendingDownload: Boolean = false,
 ) {
@@ -132,9 +132,14 @@ class GameIndex(
                     val key = LogicalPath.of(name).lowercase()
                     val listed = entries[key] ?: return@forEach
                     val comparable = listed.revision != null && !item.hash.isNullOrBlank()
-                    val pending = comparable && listed.revision != item.hash
+                    val sameRevision = comparable && listed.revision == item.hash
+                    // A new distribution tag can still describe identical installed bytes.
+                    // Compare real list fields before falling back to the hot list's MD5.
+                    val sameFile = listed.size > 0 && listed.size == item.abSize &&
+                        listed.md5.isNotBlank() && listed.md5.equals(item.md5, true)
+                    val pending = comparable && !sameRevision && !sameFile
                     val storedMd5 = item.md5 ?: listed.md5
-                    val sameRevisionSize = if (comparable && !pending && (key.startsWith("skinpack/") || key.startsWith("chararts/"))) item.abSize else null
+                    val sameRevisionSize = if (sameRevision && (key.startsWith("skinpack/") || key.startsWith("chararts/"))) item.abSize else null
                     if (name == listed.stored && storedMd5 == listed.storedMd5 && sameRevisionSize == listed.sameRevisionSize && pending == listed.pendingDownload) return@forEach
                     entries[key] = listed.copy(
                         stored = name,

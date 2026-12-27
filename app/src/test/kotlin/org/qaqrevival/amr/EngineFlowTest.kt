@@ -330,9 +330,17 @@ class EngineFlowTest {
         assertEquals(oldList, stored.readText())
         assertArrayEquals(mod, File(path).readBytes())
 
+        // Both lists now describe the new file, but the old Mod still occupies its path.
+        // Neither applying nor restoring may treat that as a completed update.
+        stored.writeText(next)
+        assertEquals(setOf(logical), engine.restoreAll(session()).rejected)
+        assertEquals(record, store.load(server).bundles[logical])
+        assertArrayEquals(mod, File(path).readBytes())
+        assertEquals(next, hot.readText())
+        assertEquals(next, stored.readText())
+
         // Simulate an upgrade from a record without a content hash. Even size, owner and mtime agree.
         store.save(server, before.copy(bundles = mapOf(logical to record.copy(revision = null))))
-        stored.writeText(next)
         File(path).writeBytes(fresh)
         assertTrue(File(path).setLastModified(record.outputModified))
         assertEquals(2000, fs.stat(path)!!.owner)
@@ -346,6 +354,54 @@ class EngineFlowTest {
         assertArrayEquals(fresh, File(path).readBytes())
         assertEquals(next, hot.readText())
         assertEquals(next, stored.readText())
+    }
+
+    @Test
+    fun retaggedOriginalSurvivesRepeatedEnableAndRestoreWithBothLists() = runBlocking {
+        val server = GameServer.OFFICIAL
+        val paths = GamePaths(server, File(tmp, "storage").absolutePath)
+        val logical = "chararts/char_4228_closur.ab"
+        val target = File(paths.bundle(logical))
+        val original = byteArrayOf(8, 9, 10)
+        val mod = byteArrayOf(1, 2, 3, 4)
+        writeGame(paths, logical, original, "v1")
+        val hot = File(paths.hotUpdateList)
+        val stored = File(paths.persistentResList)
+        val first = hot.readText()
+        val second = first.replace("\"hash\":\"x\"", "\"hash\":\"y\"")
+        stored.writeText(first)
+        hot.writeText(second)
+        val fs = OwnedFs()
+        fun session() = GameSession(server, null, fs, GameIndex.parse(hot.readText(), stored.readText()), paths)
+        val library = ModLibrary(File(tmp, "library"), File(tmp, "parts.json"))
+        library.load()
+        library.add(ModInfo("m", "M", file = ModFile("m.ab", logical, FileKind.RAW, mod.size.toLong(),
+            Hashes.sha1(mod), Hashes.md5(mod))), mod)
+        val backups = BackupStore(File(tmp, "backups"))
+        val engine = ApplyEngine(library, backups, AppliedStore(File(tmp, "state")),
+            OperationLog(File(tmp, "log"))) { id, _ -> "text$id" }
+        repeat(2) { round ->
+            library.choose(listOf("m"))
+            assertEquals(listOf(logical), engine.sync(session(), library.chosen()).written)
+            assertArrayEquals(mod, target.readBytes())
+            assertEquals(1, engine.sync(session(), library.chosen()).unchanged)
+            library.choose(emptyList(), listOf("m"))
+            val backup = backups.fileOf(server, Hashes.md5(original))
+            if (round == 0) {
+                backup.writeBytes(ByteArray(original.size))
+                assertEquals(setOf(logical), engine.restoreAll(session()).rejected)
+                assertArrayEquals(mod, target.readBytes())
+                assertTrue(logical in engine.appliedState(server).bundles)
+                backup.writeBytes(original)
+            }
+            assertEquals(listOf(logical), engine.restoreAll(session()).restored)
+            assertArrayEquals(original, target.readBytes())
+            assertEquals(second, hot.readText())
+            assertEquals(first, stored.readText())
+            assertTrue(engine.appliedState(server).bundles.isEmpty())
+            // Re-enabling must refresh an unusable cached backup of the right length.
+            if (round == 0) backup.writeBytes(ByteArray(original.size))
+        }
     }
 
     @Test
