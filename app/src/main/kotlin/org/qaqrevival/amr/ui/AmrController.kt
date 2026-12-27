@@ -151,6 +151,8 @@ interface AmrController {
      * for them. Empty while the game cannot be read.
      */
     suspend fun gameSubjects(types: Set<String>): List<String>
+    val operatorClicks: StateFlow<Map<String, Int>>
+    fun recordOperatorClick(id: String)
     fun delete(ids: Collection<String>, part: PartRef? = null)
     fun toggleFavorite(operatorId: String)
     fun toggleHidden(operatorId: String)

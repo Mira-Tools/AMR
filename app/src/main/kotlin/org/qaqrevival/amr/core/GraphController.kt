@@ -569,6 +569,11 @@ class GraphController(private val graph: AppGraph) : AmrController {
         if (ids.isNotEmpty()) graph.operations.delete(ids, part)
     }
 
+    override val operatorClicks get() = graph.settings.operatorClicks
+    override fun recordOperatorClick(id: String) {
+        scope.launch { graph.settings.recordOperatorClick(id) }
+    }
+
     override fun toggleFavorite(operatorId: String) {
         scope.launch { graph.settings.toggleFavorite(operatorId) }
     }

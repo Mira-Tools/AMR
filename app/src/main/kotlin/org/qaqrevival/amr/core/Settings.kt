@@ -12,14 +12,43 @@ import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import org.qaqrevival.amr.privileged.AccessMode
+import java.io.IOException
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
+private val Context.operatorStore by preferencesDataStore(name = "operator_clicks")
+
+// The separate store contains only integer counts. It does not trigger settings changes or log clicks.
+internal class OperatorClicks(private val store: DataStore<Preferences>) {
+    val counts = store.data.map { counts ->
+        counts.asMap().entries.associate { (key, count) -> key.name to count as Int }
+    }.catch { error ->
+        if (error !is IOException) throw error
+        emit(emptyMap())
+    }
+
+    suspend fun record(id: String) {
+        val key = intPreferencesKey(id)
+        store.edit { it[key] = (it[key] ?: 0) + 1 }
+    }
+}
 
 class SettingsRepository(private val context: Context, scope: CoroutineScope, private val log: OperationLog) {
+    private val clicks = OperatorClicks(context.operatorStore)
+    val operatorClicks = clicks.counts.stateIn(scope, SharingStarted.Eagerly, emptyMap())
+
+    suspend fun recordOperatorClick(id: String) {
+        try {
+            clicks.record(id)
+        } catch (e: IOException) {
+            log.error("Cannot save operator click count", e)
+        }
+    }
+
     private object Keys {
         val logDays = intPreferencesKey("log_days")
         val access = stringPreferencesKey("access_mode")

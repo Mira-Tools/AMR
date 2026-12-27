@@ -1,8 +1,23 @@
 package org.qaqrevival.amr
 
+import androidx.datastore.core.okio.OkioStorage
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.PreferencesSerializer
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import okio.FileSystem
+import okio.Path.Companion.toOkioPath
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.qaqrevival.amr.catalog.Operator
+import org.qaqrevival.amr.core.OperatorClicks
 import org.qaqrevival.amr.library.ContentTypes
 import org.qaqrevival.amr.library.FileKind
 import org.qaqrevival.amr.library.LibraryMod
@@ -11,10 +26,45 @@ import org.qaqrevival.amr.library.ModInfo
 import org.qaqrevival.amr.ui.Category
 import org.qaqrevival.amr.ui.CategoryCount
 import org.qaqrevival.amr.ui.categoryCount
+import org.qaqrevival.amr.ui.modsByOperator
+import org.qaqrevival.amr.ui.pages.operatorOrder
 import org.qaqrevival.amr.ui.subjectOf
 import org.qaqrevival.amr.ui.subjectsOf
 
 class CategoriesTest {
+    @get:Rule val temp = TemporaryFolder()
+
+    @Test fun countsSurviveReopeningAndDoNotFollowTheLastClick() = runBlocking {
+        suspend fun withStore(block: suspend (OperatorClicks) -> Unit) {
+            val job = Job()
+            // Android's File.renameTo fallback cannot replace an existing file on Windows.
+            val store = PreferenceDataStoreFactory.create(
+                storage = OkioStorage(FileSystem.SYSTEM, PreferencesSerializer) { temp.root.resolve("clicks.preferences_pb").toOkioPath() },
+                scope = CoroutineScope(Dispatchers.IO + job),
+            )
+            try {
+                block(OperatorClicks(store))
+            } finally {
+                job.cancelAndJoin()
+            }
+        }
+        withStore {
+            it.record("b")
+            it.record("b")
+            it.record("a")
+        }
+        withStore { assertEquals(mapOf("b" to 2, "a" to 1), it.counts.first()) }
+    }
+
+    @Test fun operatorsRankByTotalModsThenClicksBeforeFavoritesAndRarity() {
+        val operators = listOf(Operator("a", "A", rarity = 6), Operator("b", "B"), Operator("c", "C"), Operator("d", "D"))
+        val mods = listOf("a", "b", "c", "c").mapIndexed { index, id ->
+            LibraryMod(ModInfo("$index", id, characters = listOf(id), file = ModFile("$index.ab")))
+        }
+        val order = operatorOrder(modsByOperator(mods), mapOf("b" to 5, "a" to 1, "d" to 20), setOf("a"))
+        assertEquals(listOf("c", "b", "a", "d"), operators.sortedWith(order).map { it.id })
+    }
+
     @Test
     fun staleOperatorIdsDoNotHideResources() {
         val path = "skinpack/char_99999_unknown.ab"

@@ -439,6 +439,8 @@ class FakeController(private val scope: CoroutineScope, scenario: Scenario, data
 
     private fun toggle(set: Set<String>, id: String) = if (id in set) set - id else set + id
 
+    override val operatorClicks = MutableStateFlow(emptyMap<String, Int>())
+    override fun recordOperatorClick(id: String) = operatorClicks.update { it + (id to ((it[id] ?: 0) + 1)) }
     override fun toggleFavorite(operatorId: String) = settings.update { it.copy(favoriteCharacters = toggle(it.favoriteCharacters, operatorId)) }
     override fun toggleHidden(operatorId: String) = settings.update { it.copy(hiddenCharacters = toggle(it.hiddenCharacters, operatorId)) }
 

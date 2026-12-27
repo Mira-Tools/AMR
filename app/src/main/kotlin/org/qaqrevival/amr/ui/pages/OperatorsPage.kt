@@ -95,6 +95,12 @@ private enum class OperatorFilter(@StringRes val label: Int) {
     HIDDEN(R.string.filter_hidden),
 }
 
+internal fun operatorOrder(byOperator: Map<String, List<LibraryMod>>, clicks: Map<String, Int>, favorites: Set<String>) =
+    compareByDescending<Operator> { byOperator[it.id].orEmpty().size }
+        .thenByDescending { clicks[it.id] ?: 0 }
+        .thenByDescending { it.id in favorites }
+        .thenByDescending { it.rarity }
+
 /** @param switch the top bar button to change to another category. */
 @Composable
 fun OperatorsPage(switch: PageSwitch? = null) {
@@ -104,7 +110,14 @@ fun OperatorsPage(switch: PageSwitch? = null) {
     val mods by amr.mods.collectAsState()
     val settings by amr.settings.collectAsState()
     val byOperator = remember(mods) { modsByOperator(mods) }
-    val recent = remember(navigator) { navigator.recent() }
+    val clicks by amr.operatorClicks.collectAsState()
+    val ordered = remember(operators, byOperator, clicks, settings.favoriteCharacters) {
+        operators.sortedWith(operatorOrder(byOperator, clicks, settings.favoriteCharacters))
+    }
+    fun open(id: String) {
+        amr.recordOperatorClick(id)
+        navigator.push(Route.Operator(id))
+    }
     var chosenFilter by rememberSaveable { mutableStateOf<OperatorFilter?>(null) }
     val hasMods = remember(operators, byOperator, settings.hiddenCharacters) {
         operators.any { it.id !in settings.hiddenCharacters && !byOperator[it.id].isNullOrEmpty() }
@@ -112,8 +125,8 @@ fun OperatorsPage(switch: PageSwitch? = null) {
     val filter = chosenFilter ?: if (hasMods) OperatorFilter.WITH_MODS else OperatorFilter.ALL
     var profession by rememberSaveable { mutableStateOf<String?>(null) }
 
-    val visible = remember(operators, byOperator, settings.favoriteCharacters, settings.hiddenCharacters, filter, profession) {
-        operators.asSequence()
+    val visible = remember(ordered, byOperator, settings.favoriteCharacters, settings.hiddenCharacters, filter, profession) {
+        ordered.asSequence()
             .filter { op -> (op.id in settings.hiddenCharacters) == (filter == OperatorFilter.HIDDEN) }
             .filter { op ->
                 when (filter) {
@@ -124,13 +137,6 @@ fun OperatorsPage(switch: PageSwitch? = null) {
                 }
             }
             .filter { profession == null || it.profession == profession }
-            .sortedWith(
-                compareByDescending<Operator> { !byOperator[it.id].isNullOrEmpty() }
-                    .thenByDescending { it.id in settings.favoriteCharacters }
-                    .thenByDescending { recent[it.id] ?: 0 }
-                    .thenByDescending { byOperator[it.id]?.size ?: 0 }
-                    .thenByDescending { it.rarity },
-            )
             .toList()
     }
     val withMods = remember(operators, byOperator) { operators.count { !byOperator[it.id].isNullOrEmpty() } }
@@ -145,12 +151,11 @@ fun OperatorsPage(switch: PageSwitch? = null) {
         search = PageSearch(stringResource(R.string.operators_search_hint)) { query ->
             val q = query.trim().lowercase()
             if (q.isEmpty()) return@PageSearch
-            val found = operators.filter { op -> op.name.lowercase().contains(q) || op.en.lowercase().contains(q) || op.id.contains(q) }
-                .sortedByDescending { byOperator[it.id]?.size ?: 0 }
+            val found = ordered.filter { op -> op.name.lowercase().contains(q) || op.en.lowercase().contains(q) || op.id.contains(q) }
             if (found.isEmpty()) item("empty") { EmptyState(title = stringResource(R.string.operators_empty), icon = MiuixIcons.Symbol.Contacts) }
             items(found, key = { it.id }) { op ->
                 val (used,total) = operatorCounts(op, byOperator[op.id].orEmpty())
-                OperatorRow(op, used, total, settings.onlineImages) { navigator.push(Route.Operator(op.id)) }
+                OperatorRow(op, used, total, settings.onlineImages) { open(op.id) }
             }
         },
         pinned = {
@@ -198,7 +203,7 @@ fun OperatorsPage(switch: PageSwitch? = null) {
                 val list = byOperator[op.id].orEmpty()
                 val (used,total) = operatorCounts(op, list)
                 OperatorTile(op, portrait, total, used, op.id in settings.favoriteCharacters, settings.onlineImages) {
-                    navigator.push(Route.Operator(op.id))
+                    open(op.id)
                 }
             }
         }
