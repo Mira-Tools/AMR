@@ -70,6 +70,7 @@ class SettingsRepository(private val context: Context, scope: CoroutineScope, pr
         val scan = stringSetPreferencesKey("scan_folders")
         val keepBackups = intPreferencesKey("keep_backup_versions")
         val onboarded = booleanPreferencesKey("onboarded")
+        val updatesSeen = stringPreferencesKey("updates_seen")
         val catalogUpdate = androidx.datastore.preferences.core.longPreferencesKey("catalog_update")
     }
 
@@ -158,6 +159,8 @@ class SettingsRepository(private val context: Context, scope: CoroutineScope, pr
     suspend fun setRepeatAnimations(value: Boolean) = change { it[Keys.repeatAnimations] = value }
     suspend fun setKeepBackups(value: Int) = change { it[Keys.keepBackups] = value }
     suspend fun setOnboarded() = context.dataStore.edit { it[Keys.onboarded] = true }
+    suspend fun updatesSeen(): String? = context.dataStore.data.first()[Keys.updatesSeen]
+    suspend fun markUpdatesSeen(version: String) = context.dataStore.edit { it[Keys.updatesSeen] = version }
     suspend fun setCatalogUpdated(time: Long) = context.dataStore.edit { it[Keys.catalogUpdate] = time }
     suspend fun setScanFolders(folders: Set<String>) = change { it[Keys.scan] = folders }
 

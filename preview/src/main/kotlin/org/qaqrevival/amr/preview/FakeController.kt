@@ -19,6 +19,7 @@ import org.qaqrevival.amr.core.AppSettings
 import org.qaqrevival.amr.core.LogEntry
 import org.qaqrevival.amr.core.LogFilter
 import org.qaqrevival.amr.core.ThemeMode
+import org.qaqrevival.amr.core.UpdateHistory
 import org.qaqrevival.amr.engine.AppliedState
 import org.qaqrevival.amr.engine.UpdateReport
 import org.qaqrevival.amr.game.GameServer
@@ -79,7 +80,11 @@ class FakeController(private val scope: CoroutineScope, scenario: Scenario, data
         }
     }
 
-    override val info = AppInfo("1.0.0", 1, "359dc41a2b7c", "QAQ-Revival/AMR", "16", 36)
+    override val info = AppInfo(UpdateHistory.versions.first().version, 1, "359dc41a2b7c", "Mira-Tools/AMR", "16", 36)
+    var upgradedFrom: String? = null
+    override suspend fun unseenUpdates() = UpdateHistory.since(upgradedFrom, info.versionName, upgradedFrom != null)
+    override fun dismissUpdates() { upgradedFrom = null }
+    override fun installAppUpdate(release: AppRelease) = operate("更新 AMR", 5, "下载更新", detailed = true) { this.release.value = null }
 
     override val settings = MutableStateFlow(
         AppSettings(
@@ -517,11 +522,11 @@ class FakeController(private val scope: CoroutineScope, scenario: Scenario, data
         return Result.success(operators.value.size)
     }
 
+    val sampleRelease = AppRelease("2.0.0", "界面重做，修复返回键与多选的问题", "https://github.com/${info.repository}/releases", "sample.apk")
     override suspend fun checkAppUpdate(): Result<AppRelease?> {
         delay(900)
-        val found = AppRelease("1.1.0", "界面重做，修复返回键与多选的问题", "https://github.com/QAQ-Revival/AMR/releases", null)
-        release.value = found
-        return Result.success(found)
+        release.value = sampleRelease
+        return Result.success(sampleRelease)
     }
 
     override fun clearLogs() {

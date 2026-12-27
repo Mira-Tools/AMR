@@ -55,7 +55,10 @@ enum class AppLanguage(val tag: String, @StringRes val label: Int) {
     TRADITIONAL_CHINESE("zh-TW", R.string.language_traditional_chinese),
 }
 
-data class AppRelease(val version: String, val notes: String, val pageUrl: String, val apkUrl: String?)
+data class AppRelease(val version: String, val notes: String, val pageUrl: String, val apkUrl: String?) {
+    // Debug variants have a different application ID from the public APK.
+    fun canInstallOver(current: String) = apkUrl != null && !current.endsWith("-debug") && isNewerVersion(version, current)
+}
 
 /** Numeric comparison of dotted versions; suffixes such as `-debug` are ignored. */
 fun isNewerVersion(candidate: String, current: String): Boolean {

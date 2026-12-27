@@ -295,9 +295,11 @@ private fun homeNotices(
                     icon = MiuixIcons.Symbol.Update,
                     tint = MiuixTheme.colorScheme.primary,
                     title = stringResource(R.string.home_app_update, r.version),
-                    text = r.notes.lines().firstOrNull { it.isNotBlank() }?.trim() ?: stringResource(R.string.home_app_update_hint),
-                    action = stringResource(R.string.action_download),
-                    onAction = { amr.openUrl(r.apkUrl ?: r.pageUrl) },
+                    text = stringResource(R.string.home_app_update_hint),
+                    action = stringResource(if (r.canInstallOver(amr.info.versionName)) R.string.update_restart else R.string.action_details),
+                    actionEnabled = !busy,
+                    primary = true,
+                    onAction = { amr.installAppUpdate(r) },
                 )
             })
         }

@@ -86,6 +86,13 @@ sourceSets.main {
     resources.include("values*/strings.xml", "catalog/operators.json", "catalog/resources.json")
 }
 
+tasks.processResources {
+    from(rootProject.layout.projectDirectory.dir("docs/updates")) {
+        include("*.md")
+        into("docs/updates")
+    }
+}
+
 dependencies {
     implementation(project(":unity"))
     implementation(compose.desktop.currentOs)

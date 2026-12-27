@@ -5,14 +5,19 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertThrows
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.qaqrevival.amr.core.AppRelease
 import org.qaqrevival.amr.core.AppUpdates
+import org.qaqrevival.amr.core.UpdateHistory
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URL
 
 class AppUpdatesTest {
+    @get:Rule val temp = TemporaryFolder()
     private val repo = BuildConfig.REPOSITORY
     private val api = "https://api.github.com/repositories/1503324944/releases/latest"
     private val releases = "https://github.com/$repo/releases"
@@ -103,7 +108,7 @@ class AppUpdatesTest {
     }
 
     @Test fun followsTheSameRepositoryThroughAnOrganisationRename() = runBlocking {
-        val moved = "https://github.com/Mira-Tools/AMR/releases"
+        val moved = "https://github.com/QAQ-Revival/AMR/releases"
         val movedTag = "$moved/tag/v2.0.1"
         val movedApk = "$moved/download/v2.0.1/AMR-2.0.1.apk"
         val fromApi = AppUpdates { it.reply(200, json.replace(releases, moved)) }
@@ -132,5 +137,68 @@ class AppUpdatesTest {
             }
         }
         assertTrue(updates.check().isFailure)
+    }
+
+    @Test fun requiresANewerPublicApkAndAMatchingInstallVariant() {
+        val release = AppRelease("2.0.1", "", tag, apk)
+        assertTrue(release.canInstallOver("1.2.3"))
+        assertFalse(release.canInstallOver("2.0.1"))
+        assertFalse(release.canInstallOver("2.0.10"))
+        assertFalse(release.canInstallOver("1.2.3-debug"))
+        assertFalse(release.copy(apkUrl = null).canInstallOver("1.2.3"))
+    }
+
+    @Test fun downloadsOnlyTheExpectedReleaseAndVerifiesItsContents() {
+        val file = temp.newFile()
+        val cdn = "https://release-assets.githubusercontent.com/asset"
+        val release = AppRelease("2.0.1", "", tag, apk)
+        val sum = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        var location = cdn
+        var payload = "abc"
+        var name = "AMR-2.0.1.apk"
+        val updates = AppUpdates { url ->
+            when (url.toString()) {
+                "$apk.sha256" -> url.reply(200, "$sum  $name\n")
+                apk -> url.reply(302, "", "Location" to location)
+                cdn -> url.reply(200, payload)
+                else -> error("Unexpected request to $url")
+            }
+        }
+        fun download(r: AppRelease = release) = updates.download(r, file) { _, _ -> }
+        download()
+        assertEquals("abc", file.readText())
+        assertThrows(IllegalArgumentException::class.java) { download(release.copy(version = "2.1.0")) }
+        payload = "tampered"
+        assertThrows(IllegalArgumentException::class.java) { download() }
+        payload = "abc"
+        for (bad in listOf("http://github.com/a", "https://github.com.other.test/", "https://github.com@other.test/")) {
+            location = bad
+            assertThrows(IllegalArgumentException::class.java) { download() }
+        }
+        location = cdn
+        name = "AMR-2.0.0.apk"
+        assertThrows(IllegalArgumentException::class.java) { download() }
+    }
+
+    @Test fun showsOnlyMissedUpdatesAndSkipsNewInstallsReinstallsAndDowngrades() {
+        val versions = UpdateHistory.versions
+        val current = BuildConfig.VERSION_NAME.substringBefore('-')
+        assertEquals(current, versions.first().version)
+        assertEquals(5, versions.size)
+        assertTrue(versions.zipWithNext().all { (a, b) -> org.qaqrevival.amr.core.isNewerVersion(a.version, b.version) })
+        for (v in versions) {
+            assertTrue(v.english.isNotEmpty())
+            assertEquals(v.english.size, v.simplified.size)
+            assertEquals(v.english.size, v.traditional.size)
+            for (change in v.simplified + v.traditional + v.english) {
+                assertTrue(change.category.isNotBlank() && change.text.isNotBlank())
+            }
+        }
+        assertEquals(versions.take(3), UpdateHistory.since(versions[3].version, "$current-debug", true))
+        assertEquals(versions.drop(1), UpdateHistory.since("0.0.1", versions[1].version, true))
+        assertEquals(versions.take(1), UpdateHistory.since(null, current, true))
+        assertTrue(UpdateHistory.since(null, current, false).isEmpty())
+        assertTrue(UpdateHistory.since(current, current, true).isEmpty())
+        assertTrue(UpdateHistory.since(current, versions[1].version, true).isEmpty())
     }
 }

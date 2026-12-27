@@ -675,6 +675,40 @@ class GraphController(private val graph: AppGraph) : AmrController {
     override suspend fun checkAppUpdate(): Result<AppRelease?> = graph.appUpdates.check(force = true)
         .onFailure { graph.log.warn(app.getString(R.string.log_app_update_failed, it.message.orEmpty())) }
 
+    override fun installAppUpdate(release: AppRelease) {
+        if (release != graph.appUpdates.latest.value || !graph.appUpdates.hasUpdate) return
+        if (!release.canInstallOver(info.versionName)) openUrl(release.pageUrl)
+        else graph.operations.installAppUpdate(release)
+    }
+
+    override suspend fun unseenUpdates(): List<VersionChanges> = withContext(Dispatchers.IO) {
+        try {
+            val version = info.versionName.substringBefore('-')
+            val seen = graph.settings.updatesSeen()
+            if (seen == version) return@withContext emptyList()
+            @Suppress("DEPRECATION")
+            val pkg = app.packageManager.getPackageInfo(app.packageName, 0)
+            val upgraded = pkg.lastUpdateTime > pkg.firstInstallTime
+            val previous = seen ?: if (upgraded) graph.log.lastBuildBefore(pkg.lastUpdateTime) else null
+            val changes = UpdateHistory.since(previous, version, upgraded)
+            if (changes.isEmpty()) graph.settings.markUpdatesSeen(version)
+            changes
+        } catch (e: IOException) {
+            graph.log.warn("Cannot load recent updates: ${e.message}")
+            emptyList()
+        }
+    }
+
+    override fun dismissUpdates() {
+        scope.launch(Dispatchers.IO) {
+            try {
+                graph.settings.markUpdatesSeen(info.versionName.substringBefore('-'))
+            } catch (e: IOException) {
+                graph.log.warn("Cannot save viewed version: ${e.message}")
+            }
+        }
+    }
+
     override fun clearLogs() {
         scope.launch(Dispatchers.IO) {
             runCatching { graph.log.clear() }.onFailure { notifyLogError(it) }

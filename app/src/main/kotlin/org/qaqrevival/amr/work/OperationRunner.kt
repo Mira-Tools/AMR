@@ -5,6 +5,8 @@ import android.content.Intent
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -19,6 +21,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.qaqrevival.amr.R
 import org.qaqrevival.amr.core.AppGraph
+import org.qaqrevival.amr.core.AppRelease
 import org.qaqrevival.amr.core.ArtworkQuality
 import org.qaqrevival.amr.core.QualityScope
 import org.qaqrevival.amr.core.formatBytes
@@ -183,6 +186,27 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
     }
 
     // ---- updates & repair ------------------------------------------------------------------
+
+    private var appUpdateJob: Job? = null
+
+    @Synchronized
+    fun installAppUpdate(release: AppRelease) {
+        if (busy || appUpdateJob?.isActive == true) return
+        appUpdateJob = scope.launch(Dispatchers.IO) {
+            // A previous selection can still be coalescing. Do not let package replacement
+            // kill a write, including one triggered by the background repair worker.
+            applyQueue.flush()
+            try {
+                alone(t(R.string.update_title, release.version), detailed = true) { progress ->
+                    graph.selfUpdate.install(release, progress)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failure(t(R.string.update_failed), e)
+            }
+        }
+    }
 
     private val _checking = MutableStateFlow<OperationProgress?>(null)
     val checking: StateFlow<OperationProgress?> = _checking.asStateFlow()
@@ -566,5 +590,10 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
 
 /** Tracks whether an activity is in front, so results go to a notification otherwise. */
 object AppVisibility {
-    @Volatile var visible: Boolean = false
+    private val foreground = MutableStateFlow(false)
+    var visible: Boolean
+        get() = foreground.value
+        set(value) { foreground.value = value }
+
+    suspend fun awaitForeground() { foreground.first { it } }
 }

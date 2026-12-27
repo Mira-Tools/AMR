@@ -41,6 +41,12 @@
 - 具备 Root 权限，或已启用 Porter、Shizuku、Sui 中的一种
 - 支持官服、B 服、国际服、日服、韩服和繁中服
 
+### 更新 AMR
+
+打开应用会自动检查新版，也可以在「设置」中手动检查。看到新版后，点「更新并重启」才会下载安装。AMR 会校验安装包和签名，保留设置及 MOD。若系统要求确认，请按系统提示操作。若系统限制自动重启，点更新完成通知或重新打开 AMR 即可。
+
+升级后首次打开会列出上次使用以来的改动。旧版没有版本记录时，AMR 会参考本机操作日志，无法确定旧版本时只显示本次改动。「设置 → 关于 → 近期更新」可离线回看最近五版。
+
 ### 连接与授权
 
 - [Porter](https://github.com/d4rken-org/porter/releases) 启动服务后，在 AMR 的「连接与授权」点「授权并使用 Porter」。AMR 通过原生 SDK 连接，无需安装 Porter Compatibility。
@@ -64,7 +70,9 @@
 
 第一条打开一个手机大小的窗口（F1 切换语言，F2 切换深浅色，F3 切换场景，Esc 返回）；第二条把各页面渲染成截图，加 `dark`、`en`、`noglass` 可换主题、语言和关闭玻璃效果。
 
-发版时修改 `app/build.gradle.kts` 中的 `versionName`，然后推送 `vX.Y.Z` 标签。GitHub Actions 会构建、签名并发布。
+发版时修改 `app/build.gradle.kts` 中的 `versionName`，同步更新 [English](docs/updates/en.md)、[简体中文](docs/updates/zh.md) 和 [繁體中文](docs/updates/zh-Hant.md)。各文件按版本从新到旧保留最近五版。每条改动写一句话，合并同类小改动。
+
+用 `node tools/release-notes.cjs X.Y.Z` 预览本版说明。推送 `vX.Y.Z` 标签后，GitHub Actions 会构建、签名并发布。Release 只列出本版改动，先英文再简体中文，中间用分隔线隔开，底部链接到各语言的更新历史。
 
 ### 低内存回归
 

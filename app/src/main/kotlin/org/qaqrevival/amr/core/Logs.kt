@@ -158,6 +158,17 @@ class OperationLog(
         }
     }
 
+    /** Only needed on the first upgrade from a build that did not track viewed releases. */
+    fun lastBuildBefore(time: Long): String? {
+        val build = Regex("""\nAMR (\d+\.\d+\.\d+)(?:-debug)? \(\d+, [a-f0-9]+\)(?: · Java heap|\nJava heap)""")
+        var version: String? = null
+        visit(LogFilter()) { entry ->
+            if (entry.time < time) version = build.find(entry.message)?.groupValues?.get(1)
+            version == null
+        }
+        return version
+    }
+
     fun export(filter: LogFilter, output: Writer) {
         visit(filter) { output.appendLine(it.detail()).appendLine(); true }
     }

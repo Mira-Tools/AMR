@@ -11,6 +11,7 @@ import org.qaqrevival.amr.core.AppSettings
 import org.qaqrevival.amr.core.LogEntry
 import org.qaqrevival.amr.core.LogFilter
 import org.qaqrevival.amr.core.ThemeMode
+import org.qaqrevival.amr.core.VersionChanges
 import org.qaqrevival.amr.engine.AppliedState
 import org.qaqrevival.amr.engine.UpdateReport
 import org.qaqrevival.amr.game.GameServer
@@ -200,6 +201,9 @@ interface AmrController {
     suspend fun deleteLibraryBackup()
     suspend fun refreshCatalog(): Result<Int>
     suspend fun checkAppUpdate(): Result<AppRelease?>
+    fun installAppUpdate(release: AppRelease)
+    suspend fun unseenUpdates(): List<VersionChanges>
+    fun dismissUpdates()
     fun clearLogs()
 
     // ---- system --------------------------------------------------------------------------------

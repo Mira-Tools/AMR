@@ -30,9 +30,19 @@ fun secret(name: String): String? = System.getenv(name) ?: localProperties.getPr
 
 val androidNdkVersion = providers.gradleProperty("amrNdkVersion").getOrElse("30.0.15729638")
 
+val updatesDir = layout.buildDirectory.dir("generated/updates")
+val stageUpdates = tasks.register<Sync>("stageUpdates") {
+    from(rootProject.layout.projectDirectory.dir("docs/updates")) {
+        include("*.md")
+        into("docs/updates")
+    }
+    into(updatesDir)
+}
+
 @Suppress("UnstableApiUsage")
 android {
     namespace = "org.qaqrevival.amr"
+    sourceSets["main"].resources.srcDir(updatesDir.get().asFile)
     ndkVersion = androidNdkVersion
     sourceSets["main"].jniLibs.srcDir(layout.buildDirectory.dir("generated/rustJni").get().asFile)
     compileSdk {
@@ -46,9 +56,9 @@ android {
         ndk { abiFilters += "arm64-v8a" }
         targetSdk = 37
         versionCode = gitCommitCount
-        versionName = "1.2.2"
+        versionName = "1.2.3"
         buildConfigField("String", "SOURCE_COMMIT", "\"$gitShortHash\"")
-        buildConfigField("String", "REPOSITORY", "\"QAQ-Revival/AMR\"")
+        buildConfigField("String", "REPOSITORY", "\"Mira-Tools/AMR\"")
     }
 
     val keystore = secret("AMR_KEYSTORE_PATH")
@@ -161,7 +171,7 @@ val stageRust by tasks.registering(Sync::class) {
     from(rustLib)
     into(layout.buildDirectory.dir("generated/rustJni/arm64-v8a"))
 }
-tasks.named("preBuild") { dependsOn(stageRust) }
+tasks.named("preBuild") { dependsOn(stageRust, stageUpdates) }
 
 // Ship precisely the AMR arm64 library in both build types.
 tasks.matching { it.name == "packageRelease" || it.name == "packageDebug" }.configureEach {

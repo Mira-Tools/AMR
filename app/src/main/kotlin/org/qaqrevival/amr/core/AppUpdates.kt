@@ -13,9 +13,11 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.qaqrevival.amr.BuildConfig
+import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 
 /** Checks GitHub Releases of this app. */
 class AppUpdates(
@@ -71,17 +73,19 @@ class AppUpdates(
         val page = connection(link)
         try {
             if (page.responseCode !in listOf(200, 206)) return false
-            val head = ByteArray(64 * 1024)
-            var size = 0
-            page.inputStream.use { input ->
-                while (size < head.size) {
-                    val n = input.read(head, size, head.size - size)
-                    if (n < 0) break
-                    size += n
-                }
-            }
-            return REPOSITORY_META.find(head.decodeToString(0, size))?.groupValues?.get(1) == REPOSITORY_ID
+            return REPOSITORY_META.find(page.prefix(64 * 1024))?.groupValues?.get(1) == REPOSITORY_ID
         } finally { page.disconnect() }
+    }
+
+    private fun HttpURLConnection.prefix(limit: Int) = inputStream.use { input ->
+        val bytes = ByteArray(limit)
+        var size = 0
+        while (size < limit) {
+            val n = input.read(bytes, size, limit - size)
+            if (n < 0) break
+            size += n
+        }
+        bytes.decodeToString(0, size)
     }
 
     private fun fromApi(): AppRelease? {
@@ -136,7 +140,65 @@ class AppUpdates(
         }
     }
 
+    // The release page and API already validate the repository. Follow asset redirects
+    // separately so a GitHub download can reach the CDN, but never a plain HTTP URL.
+    private fun <T> asset(url: String, read: (HttpURLConnection) -> T): T {
+        var target = URL(url)
+        repeat(6) {
+            require(target.protocol == "https" && target.host in ASSET_HOSTS && target.userInfo == null &&
+                target.port in listOf(-1, 443))
+            val connection = connection(target.toExternalForm())
+            try {
+                connection.readTimeout = 30_000
+                connection.setRequestProperty("Accept-Encoding", "identity")
+                when (val status = connection.responseCode) {
+                    200 -> return read(connection)
+                    301, 302, 303, 307, 308 -> target = URL(target, connection.getHeaderField("Location")
+                        ?: throw IOException("Missing asset redirect"))
+                    else -> throw IOException("GitHub HTTP $status")
+                }
+            } finally { connection.disconnect() }
+        }
+        throw IOException("Too many asset redirects")
+    }
+
+    internal fun download(release: AppRelease, file: File, progress: (Int, Int) -> Unit) {
+        val version = release.version
+        val name = "AMR-$version.apk"
+        val url = requireNotNull(release.apkUrl)
+        require(STABLE.matches(version) && releases.any { url == "$it/download/v$version/$name" })
+        val expected = asset("$url.sha256") { connection ->
+            val line = connection.prefix(256).trim()
+            require(line.length == 66 + name.length && line.endsWith("  $name"))
+            line.take(64)
+        }
+        val digest = MessageDigest.getInstance("SHA-256")
+        asset(url) { connection ->
+            val length = connection.contentLengthLong
+            require(length == -1L || length in 1L..MAX_APK_SIZE)
+            var count = 0
+            connection.inputStream.use { input ->
+                file.outputStream().use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        count += n
+                        require(count <= MAX_APK_SIZE)
+                        digest.update(buffer, 0, n)
+                        output.write(buffer, 0, n)
+                        progress(count, length.toInt().coerceAtLeast(0))
+                    }
+                }
+            }
+            require(count > 0 && (length < 0 || count.toLong() == length))
+        }
+        require(expected.equals(digest.digest().toHexString(), ignoreCase = true)) { "SHA-256 mismatch" }
+    }
+
     private companion object {
+        const val MAX_APK_SIZE = 128 * 1024 * 1024
+        val ASSET_HOSTS = setOf("github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com")
         const val REPOSITORY_ID = "1503324944"
         val REPOSITORY_META = Regex("""<meta\s+name="octolytics-dimension-repository_id"\s+content="(\d+)"[^>]*>""")
         val STABLE = Regex("""(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)""")

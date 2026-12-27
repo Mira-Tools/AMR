@@ -38,6 +38,7 @@ jobs:
           version=$(sed -nE 's/^\s*versionName = "([0-9]+\.[0-9]+\.[0-9]+)"\s*$/\1/p' app/build.gradle.kts | head -1)
           if [ -z "$version" ]; then echo "versionName must be major.minor.patch" >&2; exit 1; fi
           if [ "$GITHUB_REF_NAME" != "v$version" ]; then echo "Tag $GITHUB_REF_NAME does not match v$version" >&2; exit 1; fi
+          node tools/release-notes.cjs "$version" > "$RUNNER_TEMP/release-notes.md"
           {
             echo "version=$version"
             echo "tag=v$version"
@@ -117,10 +118,10 @@ jobs:
             gh release upload "$RELEASE_TAG" "release/$APK_NAME" "release/$APK_NAME.sha256" \
               --repo "$GITHUB_REPOSITORY" --clobber
             gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
-              --target "$GITHUB_SHA" --title "$RELEASE_TITLE"
+              --target "$GITHUB_SHA" --title "$RELEASE_TITLE" --notes-file "$RUNNER_TEMP/release-notes.md"
           else
             gh release create "$RELEASE_TAG" "release/$APK_NAME" "release/$APK_NAME.sha256" \
-              --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$RELEASE_TITLE" --notes ""
+              --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$RELEASE_TITLE" --notes-file "$RUNNER_TEMP/release-notes.md"
           fi
 
   cleanup:

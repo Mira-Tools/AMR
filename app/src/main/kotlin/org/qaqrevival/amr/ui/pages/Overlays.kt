@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.qaqrevival.amr.R
+import org.qaqrevival.amr.core.VersionChanges
 import org.qaqrevival.amr.core.formatBytes
 import org.qaqrevival.amr.privileged.RemoteEntry
 import org.qaqrevival.amr.ui.AmrDialog
@@ -252,8 +253,18 @@ fun GlobalOverlays(bottomBar: Dp?) {
     // waits for an answer. And never while files are being written: an answer deletes, imports or
     // uses versions, and what it is asked about (which of them change nothing, which have no file
     // in the game) is only settled once that is done.
-    val asking = chrome.asking && failure == null && progress == null &&
-        password == null && importRequest == null && found.isNullOrEmpty()
+    val idle = failure == null && progress == null && password == null && importRequest == null && found.isNullOrEmpty()
+    val asking = chrome.asking && idle
+    var updates by remember(amr) { mutableStateOf(emptyList<VersionChanges>()) }
+    LaunchedEffect(amr) { updates = amr.unseenUpdates() }
+    RecentUpdatesSheet(
+        show = updates.isNotEmpty() && idle && !chrome.importChooser && !chrome.asking && held == null,
+        versions = rememberLast(updates.takeIf { it.isNotEmpty() }).orEmpty(),
+        onDismiss = {
+            updates = emptyList()
+            amr.dismissUpdates()
+        },
+    )
     val shownHeld = rememberLast(held)
     QuestionDialog(
         show = asking && held != null && shownHeld?.comparisons?.isEmpty() == true,

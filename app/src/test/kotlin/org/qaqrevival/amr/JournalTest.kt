@@ -11,6 +11,16 @@ import java.io.StringWriter
 class JournalTest {
     @get:Rule val temp = TemporaryFolder()
 
+    @Test fun identifiesTheLastRecordedBuildBeforePackageReplacement() {
+        var time = 100L
+        val log = OperationLog(temp.newFile()) { time++ }
+        log.info("apply\nAMR 1.2.1 (99, 508c42d) · Java heap limit=123 bytes")
+        log.info("done · apply\nAMR 1.2.2 (104, b648637)\nJava heap sampledPeak=123 bytes")
+        log.info("apply\nAMR 1.2.3 (106, a2fbd54) · Java heap limit=123 bytes")
+        assertEquals("1.2.2", log.lastBuildBefore(102))
+        assertNull(log.lastBuildBefore(100))
+    }
+
     @Test fun heapSampleAndBuildAreExportedEvenWhenAnOperationFails() = kotlinx.coroutines.runBlocking {
         val log = OperationLog(temp.newFile())
         val error = runCatching { log.measure("apply") { error("fixture") } }.exceptionOrNull()

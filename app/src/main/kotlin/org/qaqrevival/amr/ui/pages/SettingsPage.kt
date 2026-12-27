@@ -80,6 +80,7 @@ fun SettingsPage() {
 
     val current = amr.info.versionName
     val newer = release?.takeIf { isNewerVersion(it.version, current) }
+    val canInstall = newer?.canInstallOver(current) == true
 
     PageScaffold(title = stringResource(R.string.tab_settings), main = true) { padding, modifier ->
         // In the order a phone has them, one under another.
@@ -229,19 +230,19 @@ fun SettingsPage() {
                     val working = stringResource(R.string.progress_working)
                     val updateFailed = stringResource(R.string.settings_app_update_failed)
                     ArrowPreference(
-                        title = stringResource(R.string.settings_check_app_update),
+                        title = stringResource(if (canInstall) R.string.update_restart else R.string.settings_check_app_update),
                         summary = when {
                             updateBusy -> working
-                            newer != null -> stringResource(R.string.settings_app_update_available, newer.version)
+                            newer != null -> stringResource(if (canInstall) R.string.settings_app_update_available else R.string.home_app_update, newer.version)
                             updateNote != null -> updateNote
                             release != null -> stringResource(R.string.settings_app_up_to_date, current)
                             else -> null
                         },
                         titleColor = if (newer != null) BasicComponentDefaults.titleColor(color = MiuixTheme.colorScheme.primary) else BasicComponentDefaults.titleColor(),
-                        enabled = !updateBusy,
+                        enabled = !updateBusy && (newer == null || !busy),
                         onClick = {
                             if (newer != null) {
-                                amr.openUrl(newer.apkUrl ?: newer.pageUrl)
+                                amr.installAppUpdate(newer)
                             } else {
                                 updateBusy = true
                                 scope.launch {

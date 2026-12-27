@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import org.qaqrevival.amr.R
 import org.qaqrevival.amr.ui.modParts
 import org.qaqrevival.amr.core.AppSettings
+import org.qaqrevival.amr.core.UpdateHistory
 import org.qaqrevival.amr.core.formatBytes
 import org.qaqrevival.amr.engine.OriginalLocation
 import org.qaqrevival.amr.ui.AmrButton
@@ -193,6 +194,7 @@ fun AboutPage() {
     val amr = LocalAmr.current
     val navigator = LocalNavigator.current
     val info = amr.info
+    var history by remember { mutableStateOf(false) }
     val release by amr.release.collectAsState()
     val repository = release?.pageUrl?.substringBefore("/releases")?.removePrefix("https://") ?: "github.com/${info.repository}"
 
@@ -219,6 +221,7 @@ fun AboutPage() {
             }
             item("links") {
                 Section {
+                    ArrowPreference(title = stringResource(R.string.updates_title), onClick = { history = true })
                     ArrowPreference(title = stringResource(R.string.about_source), summary = repository, onClick = { amr.openUrl("https://$repository") })
                     ArrowPreference(title = stringResource(R.string.about_releases), summary = "$repository/releases", onClick = { amr.openUrl("https://$repository/releases") })
                 }
@@ -226,4 +229,5 @@ fun AboutPage() {
             item("disclaimer") { Footnote(stringResource(R.string.about_disclaimer)) }
         }
     }
+    RecentUpdatesSheet(show = history, versions = UpdateHistory.versions, onDismiss = { history = false })
 }

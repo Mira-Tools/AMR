@@ -68,4 +68,5 @@ class AppGraph(val app: Application) {
     val deviceCatalog = DeviceCatalog(File(app.filesDir, "catalog"), games, catalog, library, log)
     val operations = OperationRunner(app, this, scope)
     val appUpdates = AppUpdates()
+    val selfUpdate = SelfUpdate(app, appUpdates)
 }
