@@ -42,6 +42,17 @@ internal class IndexedBundle private constructor(val bundle: BundleFile, private
 
     fun inline(id: Long) = images[id]?.let(::bytes)
 
+    /** Consume the top mip in Unity's bottom-up order. Blocks can end inside a pixel. */
+    @Synchronized fun previewRgba(id: Long, name: String, w: Int, h: Int, limit: Int): TextureData? {
+        val span = imageSpan(id) ?: return null
+        val bytes = w.toLong() * h * 4
+        if (w !in 1..8192 || h !in 1..8192 || bytes > span.size || limit !in 1 until maxOf(w, h)) return null
+        val sample = RgbaPreview(w, h, limit)
+        checkFile()
+        BundleFile.visit(file, span.copy(size = bytes), scratch, sample::append)
+        return TextureData(id, name, sample.width, sample.height, TextureFormat.RGBA32, sample.pixels)
+    }
+
     @Synchronized fun updateDigest(span: StreamRange, digest: MessageDigest, check: () -> Unit = {}) {
         checkFile()
         BundleFile.visit(file, span, scratch) { data, at, count ->

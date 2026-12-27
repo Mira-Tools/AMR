@@ -111,7 +111,7 @@ object DynamicImportProbe {
         println("mod=${library.fileOf(info).length()} edits=${info.file.delta.size} covers=${info.previews.size}")
         meter.next("preview")
         val viewerFile = ViewerFile(mod.id, logical, ContentTypes.DYNAMIC, info.file.size, info.file.delta.toSet(),
-            original = { engine.pristineOriginal(game, original) }, local = { library.openPreview(info) }) { error("Expected file-backed viewer") }
+            original = { engine.pristineOriginal(game, original) }, local = { library.viewerContents(info) }) { error("Expected file-backed viewer") }
         val viewer = BundleViewer.open(viewerFile, media, emptySet())
         val entry = viewer.contents.spines.first { it.role == SpineRole.DYNAMIC }
         val spine = viewer.loadSpine(entry).getOrThrow()

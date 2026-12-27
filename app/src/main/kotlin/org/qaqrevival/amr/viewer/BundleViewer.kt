@@ -91,15 +91,17 @@ class BundleViewer private constructor(
 
     suspend fun loadImage(entry: ImageEntry, maxSide: Int = 4096): ImageBitmap? = withContext(Dispatchers.Default) {
         bundleWorkLock.withLock {
-            cachedImage(entry, maxSide) ?: ViewerDecode.image(contents, entry, maxSide, media, enhance = enhance(entry.texture))
+            cachedImage(entry, maxSide) ?: ViewerDecode.image(contents, entry, maxSide, media,
+                enhance = maxSide > ViewerDecode.CARD_SIDE && enhance(entry.texture))
                 ?.also { synchronized(this@BundleViewer) { images[entry to maxSide] = WeakReference(it) } }
         }
     }
 
-    suspend fun loadSpine(entry: SpineEntry): Result<LoadedSpine> = withContext(Dispatchers.Default) {
+    suspend fun loadSpine(entry: SpineEntry, detailOf: LoadedSpine? = null): Result<LoadedSpine> = withContext(Dispatchers.Default) {
         bundleWorkLock.withLock {
-            cachedSpine(entry)?.let { return@withLock Result.success(it) }
-            val hd = entry.pages.all { it == null || enhance(it) }
+            if (detailOf == null) cachedSpine(entry)?.let { return@withLock Result.success(it) }
+            val card = detailOf == null && entry.role in ANIMATED_ROLES
+            val hd = !card && entry.pages.all { it == null || enhance(it) }
             // Only the 2x path uses a reference. A large, already dense page can
             // skip fetching and unpacking the original game bundle altogether.
             val color = if (hd && file.original != null && AtlasReference.eligible(entry))
@@ -107,10 +109,11 @@ class BundleViewer private constructor(
             val needsReference = color != null && TextureQuality.scale(color.width, color.height, ViewerDecode.SPINE_PAGE_SIDE) == 2
             val original = if (needsReference) originalAtlas() else null
             currentCoroutineContext().ensureActive()
-            runCatching { ViewerDecode.spine(contents, entry, media, enhance = hd, original = original, firstPage = color) }
+            runCatching { ViewerDecode.spine(contents, entry, media, enhance = hd, original = original, firstPage = color,
+                pageSide = if (card) ViewerDecode.CARD_SIDE else ViewerDecode.SPINE_PAGE_SIDE, rig = detailOf?.data) }
                 .onSuccess { model ->
                     // A temporarily unavailable original can be retried on the next visit.
-                    if ((!needsReference || original != null) && model.pages.none { it == null }) {
+                    if (detailOf == null && (!needsReference || original != null) && model.pages.none { it == null }) {
                         synchronized(this@BundleViewer) { models[entry] = WeakReference(model) }
                     }
                 }
@@ -145,10 +148,9 @@ class BundleViewer private constructor(
     companion object {
         suspend fun open(file: ViewerFile, media: ViewerMedia, exclusions: Set<String>? = null): BundleViewer = withContext(Dispatchers.Default) {
             val content = bundleWorkLock.withLock {
-                val local = file.local?.let { source -> withContext(Dispatchers.IO) { source() } }
                 when {
-                    file.textureOnly -> BundleContents.readTexturePatch(local ?: BundleFile.read(file.read()), file.changed)
-                    local != null -> BundleContents.read(local, consume = true)
+                    file.local != null -> withContext(Dispatchers.IO) { file.local.invoke() }
+                    file.textureOnly -> BundleContents.readTexturePatch(BundleFile.read(file.read()), file.changed)
                     !file.hasVisualPreview -> BundleContents.read(BundleFile.read(file.read()), consume = true)
                     else -> BundleContents.preview(file.read())
                 }
@@ -166,6 +168,7 @@ class BundleViewer private constructor(
 
 /** Decoding shared by the viewer and the pictures saved at import; blocking, call it off the main thread. */
 object ViewerDecode {
+    internal const val CARD_SIDE = 1280
     /** Atlas pages are drawn from, so they keep their full size up to this. */
     internal const val SPINE_PAGE_SIDE = 4096
 
@@ -174,19 +177,21 @@ object ViewerDecode {
 
     fun spine(contents: BundleContents, entry: SpineEntry, media: ViewerMedia, enhance: Boolean = false,
               singlePage: ImageBitmap? = null, original: BundleContents? = null, pageSide: Int = SPINE_PAGE_SIDE,
-              firstPage: TextureData? = null): LoadedSpine {
+              firstPage: TextureData? = null, rig: SkeletonData? = null): LoadedSpine {
         val atlasText = contents.textBytes(entry.atlas)?.toString(Charsets.UTF_8) ?: error("No atlas")
         val atlas = SpineAtlas.parse(atlasText)
-        val skel = contents.textBytes(entry.skel) ?: error("No skeleton")
-        // Most skeletons are binary; some artwork ships the JSON export under the same name.
-        val json = skel.firstOrNull { it > ' '.code.toByte() } == '{'.code.toByte()
-        val data = if (json) SkeletonJson(atlas).read(skel.toString(Charsets.UTF_8)) else SkeletonBinary(atlas).read(skel)
+        val data = rig ?: run {
+            val skel = contents.textBytes(entry.skel) ?: error("No skeleton")
+            // Most skeletons are binary; some artwork ships the JSON export under the same name.
+            val json = skel.firstOrNull { it > ' '.code.toByte() } == '{'.code.toByte()
+            if (json) SkeletonJson(atlas).read(skel.toString(Charsets.UTF_8)) else SkeletonBinary(atlas).read(skel)
+        }
         val pages = if (singlePage != null) {
             require(atlas.pages.size == 1)
             listOf(singlePage)
         } else atlas.pages.indices.map { i ->
             val pair = entry.pages.getOrNull(i) ?: return@map null
-            val texture = firstPage?.takeIf { i == 0 } ?: contents.texture(pair.color) ?: return@map null
+            val texture = firstPage?.takeIf { i == 0 } ?: contents.previewTexture(pair.color, pageSide) ?: return@map null
             // Above 2048 the quality pass always keeps the original.
             if (pair.alpha == null && maxOf(texture.width, texture.height) in 2049..pageSide) {
                 media.atlasPage(texture, pair.premultiplied)?.let { return@map it }
@@ -222,13 +227,16 @@ object ViewerDecode {
         contents: BundleContents, pair: TexturePair, maxSide: Int, crop: IntArray?, media: ViewerMedia,
         enhance: Boolean, atlas: SpineAtlas?, page: Int, spine: SpineEntry?, original: BundleContents?, limit: Int, texture: TextureData?,
     ): Pixels? {
-        val color = texture ?: contents.texture(pair.color) ?: return null
-        val side = minOf(limit, if (crop != null) maxOf(color.width, color.height) else maxSide)
+        val color = texture ?: contents.previewTexture(pair.color, if (crop == null) minOf(limit, maxSide) else 0) ?: return null
+        val side = minOf(limit, if (crop != null) {
+            val extent = maxOf(color.width, color.height)
+            minOf(extent, (maxSide.toLong() * extent / maxOf(1, crop[2], crop[3])).toInt())
+        } else maxSide)
         val pixels = media.decode(color, side) ?: return null
         val argb = pixels.argb
         val mask = pair.alpha?.takeUnless { pair.fallbackAlpha && argb.any { pixel -> pixel ushr 24 != 255 } }
         if (mask != null) {
-            val alpha = contents.texture(mask)?.let { media.decode(it, side) } ?: return null
+            val alpha = contents.previewTexture(mask, side)?.let { media.decode(it, side) } ?: return null
             Textures.applyAlphaInPlace(argb, alpha.argb, pixels.width, pixels.height, alpha.width, alpha.height)
         }
         // Materials do not say reliably whether colours are premultiplied: battle models are,
@@ -268,6 +276,8 @@ class PartContent(val images: List<ImageEntry>, val spines: List<SpineEntry>, va
 }
 
 private val ANIMATED_ROLES = setOf(SpineRole.DYNAMIC, SpineRole.ENTRANCE, SpineRole.PORTRAIT)
+
+internal val SpineEntry.usesCardPreview: Boolean get() = role in ANIMATED_ROLES
 
 /** What the part [keys] (named as [org.qaqrevival.amr.unity.merge.BundleParts] names them) show in this bundle. */
 fun BundleContents.part(keys: Set<String>): PartContent {

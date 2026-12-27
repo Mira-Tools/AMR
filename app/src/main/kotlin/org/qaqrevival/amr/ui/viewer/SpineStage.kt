@@ -46,7 +46,7 @@ fun SpineStage(
             canvas.translate(size.width / 2, size.height / 2)
             canvas.scale(scale, scale)
             canvas.translate(-(b[0] + b[2]) / 2, -(b[1] + b[3]) / 2)
-            drawSpine(canvas, playback.mesh, spine.pages, media, path)
+            drawSpine(canvas, playback.mesh, playback.displayed.pages, media, path)
             canvas.restore()
         }
     }

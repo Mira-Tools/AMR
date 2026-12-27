@@ -175,9 +175,12 @@ class BundleContents private constructor(
         }
     }
 
-    fun texture(ref: ObjectRef): TextureData? {
+    fun texture(ref: ObjectRef): TextureData? = previewTexture(ref, 0)
+
+    /** Only for display. Editable textures and comparisons always see the complete payload. */
+    fun previewTexture(ref: ObjectRef, maxSide: Int): TextureData? {
         val sf = files.getOrNull(ref.file) ?: return null
-        return runCatching { Textures.extract(sf, ref.pathId, resources, slices, index) }.getOrNull()
+        return runCatching { Textures.extract(sf, ref.pathId, resources, slices, index, maxSide) }.getOrNull()
     }
 
     /** The clip's encoded data: an FSB5 bank for Unity's own clips. */

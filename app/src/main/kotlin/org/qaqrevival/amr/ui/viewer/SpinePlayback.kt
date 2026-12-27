@@ -25,6 +25,17 @@ import org.qaqrevival.amr.viewer.startAnimation
 class SpinePlayback(val spine: LoadedSpine, looping: Boolean = false) {
     val animator = SpineAnimator(spine.data)
     val mesh = SpineMesh()
+    internal var displayed by mutableStateOf(spine)
+        private set
+
+    /** Swap only the atlas. Remap UVs even when paused, without seeking or restarting the pose. */
+    internal fun display(model: LoadedSpine) {
+        if (displayed === model) return
+        require(model.data === spine.data)
+        displayed = model
+        mesh.build(animator.skeleton, model.widths, model.heights)
+        frame++
+    }
     // The card and full-screen stage share the same camera or sampled pose bounds.
     internal var bounds by mutableStateOf(spine.initialBounds)
 
@@ -109,7 +120,7 @@ class SpinePlayback(val spine: LoadedSpine, looping: Boolean = false) {
             }
         }
         animator.apply()
-        mesh.build(animator.skeleton, spine.widths, spine.heights)
+        mesh.build(animator.skeleton, displayed.widths, displayed.heights)
         dirty = false
         frame++
     }

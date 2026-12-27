@@ -18,6 +18,7 @@ import org.qaqrevival.amr.core.AppJson
 import org.qaqrevival.amr.core.OperationLog
 import org.qaqrevival.amr.core.writeTextAtomically
 import org.qaqrevival.amr.game.GameIndex
+import org.qaqrevival.amr.unity.assets.BundleContents
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
@@ -53,6 +54,14 @@ class ModLibrary private constructor(folder: Lazy<File>, private val choicesFile
     internal val opened = OpenedMods()
 
     internal fun openPreview(info: ModInfo) = opened.open(fileOf(info), info.file, preview = true)
+
+    /** Several versions share a screen. Defer large texture reads until a card needs its page. */
+    internal fun viewerContents(info: ModInfo): BundleContents = when {
+        info.file.textureOnly -> BundleContents.readTexturePatch(openPreview(info), info.file.delta.orEmpty().toSet())
+        ContentTypes.classify(info.file.logical) in listOf(ContentTypes.DYNAMIC, ContentTypes.SKIN, ContentTypes.ORIGINAL) ->
+            BundleContents.forReview(fileOf(info))
+        else -> BundleContents.read(openPreview(info), consume = true)
+    }
     private val folders = ConcurrentHashMap<String, File>()
     private var kept: Set<String> = emptySet()
 

@@ -107,7 +107,7 @@ object Textures {
         extract(file, pathId, resources, emptyMap())
 
     internal fun extract(file: SerializedFile, pathId: Long, resources: Map<String, ByteArray>,
-                         slices: Map<StreamRange, ByteArray>, index: IndexedBundle? = null): TextureData? {
+                         slices: Map<StreamRange, ByteArray>, index: IndexedBundle? = null, previewSide: Int = 0): TextureData? {
         val info = file.objects.firstOrNull { it.pathId == pathId && it.classId == ClassId.TEXTURE_2D } ?: return null
         val parsed = ParsedObject(file, info)
         if (parsed.tree == null) return null
@@ -115,6 +115,9 @@ object Textures {
         val width = value.int("m_Width")
         val height = value.int("m_Height")
         val format = value.int("m_TextureFormat")
+        if (format == TextureFormat.RGBA32 && previewSide in 1 until maxOf(width, height)) {
+            index?.previewRgba(pathId, value.string("m_Name"), width, height, previewSide)?.let { return it }
+        }
         val image = value["image data"]
         val inline = when (image) {
             is ByteRegion -> image

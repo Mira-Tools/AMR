@@ -34,6 +34,23 @@ class SpinePlaybackTest {
     }
 
     @Test
+    fun replacingTheCardAtlasKeepsThePausedPoseAndTimeline() {
+        val model = playback()
+        model.tick(0.35f)
+        model.pause()
+        val detail = LoadedSpine(model.spine.entry, model.spine.data, emptyList())
+        val firstFrame = model.frame
+        model.display(detail)
+        assertTrue(model.displayed === detail)
+        model.display(model.spine)
+        assertTrue(model.displayed === model.spine)
+        assertEquals(firstFrame + 2, model.frame)
+        assertFalse(model.playing)
+        assertEquals(0.35f, model.time, 0.001f)
+        assertEquals(35f, model.animator.skeleton.bones.single().x, 0.001f)
+    }
+
+    @Test
     fun reopeningSharesFramingButNotAnimationState() {
         val first = playback()
         val framing = first.spine.measureBounds()

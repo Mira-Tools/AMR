@@ -28,6 +28,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -90,6 +91,8 @@ import org.qaqrevival.amr.viewer.animationNames
 import org.qaqrevival.amr.viewer.part
 import org.qaqrevival.amr.viewer.SoundItem
 import org.qaqrevival.amr.viewer.ViewerFile
+import org.qaqrevival.amr.viewer.ViewerDecode
+import org.qaqrevival.amr.viewer.usesCardPreview
 import org.qaqrevival.amr.viewer.ViewerTarget
 import coil3.compose.AsyncImage
 import top.yukonga.miuix.kmp.basic.Card
@@ -304,7 +307,7 @@ internal fun PartPreview(target: String, keys: Set<String>, revision: String? = 
                 val viewer = ViewerRequest(file, quality, applied, cache).open(amr).getOrThrow()
                 val part = viewer.contents.part(keys)
                 val single = if (part.images.isEmpty()) part.spines.singleOrNull() else null
-                val model = single?.let { viewer.loadSpine(it) }
+                val model = single?.takeUnless { it.usesCardPreview }?.let { viewer.loadSpine(it) }
                 PartView(viewer, part, model)
             }
         }
@@ -468,19 +471,30 @@ private fun SpinePanel(viewer: BundleViewer, entries: List<SpineEntry>, prepared
 @Composable
 fun SpineView(viewer: BundleViewer, entry: SpineEntry, prepared: Result<LoadedSpine>? = null) {
     val amr = LocalAmr.current
-    val loaded by key(viewer, entry) {
-        val kept = remember { prepared ?: viewer.cachedSpine(entry)?.let { Result.success(it) } }
-        produceState(kept) {
-            if (kept == null) value = viewer.loadSpine(entry)
-        }
-    }
     val slot = rememberPreviewSlot()
     val fullscreen = LocalFullscreen.current.shown
     var visible by remember { mutableStateOf(false) }
-    val playback = loaded?.getOrNull()?.let {
-        rememberSpinePlayback(it, active = (visible || fullscreen != null) && slot.active(fullscreen))
-    }
+    val active = (visible || fullscreen != null) && slot.active(fullscreen)
     val zoom = remember(entry) { ZoomState() }
+    val zoomed by remember(zoom) { derivedStateOf { zoom.zoomed } }
+    val loaded by key(viewer, entry) {
+        val kept = remember { prepared ?: viewer.cachedSpine(entry)?.let { Result.success(it) } }
+        val needed = !entry.usesCardPreview || active
+        produceState(kept, needed) {
+            if (needed && value == null) value = viewer.loadSpine(entry)
+        }
+    }
+    val playback = loaded?.getOrNull()?.let {
+        rememberSpinePlayback(it, active = active)
+    }
+    if (playback != null && entry.usesCardPreview) {
+        val detailed = active && (zoomed || fullscreen != null)
+        LaunchedEffect(playback, detailed) {
+            if (!detailed) playback.display(playback.spine)
+            else viewer.loadSpine(entry, detailOf = playback.spine).getOrNull()
+                ?.takeIf { model -> model.pages.none { it == null } }?.let(playback::display)
+        }
+    }
     Column {
         val ratio = entry.view?.let { v -> ((v[2] - v[0]) / (v[3] - v[1])).coerceIn(0.6f, 1.8f) } ?: if (entry.role == SpineRole.DYNAMIC) 0.85f else 1.1f
         Box(
@@ -491,7 +505,13 @@ fun SpineView(viewer: BundleViewer, entry: SpineEntry, prepared: Result<LoadedSp
         ) {
             val result = loaded
             when {
-                result == null -> Text(stringResource(R.string.viewer_loading), style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                result == null -> {
+                    rememberOpenPreview(slot = slot) { Text(stringResource(R.string.viewer_loading), color = Color.White) }
+                    val still = viewer.file.still
+                    if (active && still != null && entry.usesCardPreview) {
+                        AsyncImage(model = still, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                    } else Text(stringResource(R.string.viewer_loading), style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                }
                 playback == null -> {
                     val error = result.exceptionOrNull()
                     val message = if (error is SkeletonBinary.UnsupportedVersion) stringResource(R.string.viewer_spine_version, error.version)
@@ -585,16 +605,23 @@ private fun rememberImage(viewer: BundleViewer, entry: ImageEntry, maxSide: Int 
 
 @Composable
 private fun ImageRow(viewer: BundleViewer, entry: ImageEntry) {
-    val image = rememberImage(viewer, entry)
-    val open = rememberOpenPreview { m ->
+    val slot = rememberPreviewSlot()
+    val fullscreen = LocalFullscreen.current.shown
+    val zoom = remember(entry) { ZoomState() }
+    val zoomed by remember(zoom) { derivedStateOf { zoom.zoomed } }
+    var visible by remember { mutableStateOf(false) }
+    val active = (visible || fullscreen != null) && slot.active(fullscreen)
+    val card = if (visible || active) rememberImage(viewer, entry, ViewerDecode.CARD_SIDE) else null
+    val image = if (active && (zoomed || fullscreen != null)) rememberImage(viewer, entry) ?: card else card
+    val open = rememberOpenPreview(slot = slot) { m ->
         if (image == null) Text(stringResource(R.string.viewer_loading), color = Color.White)
         else Image(image, null, contentScale = ContentScale.Fit, modifier = m)
     }
-    val zoom = remember(entry) { ZoomState() }
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
         val ratio = if (entry.height > 0) (entry.width.toFloat() / entry.height).coerceIn(0.5f, 2.5f) else 1f
         Box(
             Modifier.previewFrame(ratio, previewLimit()).clip(RoundedCornerShape(12.dp)).background(MiuixTheme.colorScheme.surfaceContainer)
+                .onVisibilityChanged(minFractionVisible = 0f) { visible = it }
                 .zoomable(zoom, open),
             contentAlignment = Alignment.Center,
         ) {
@@ -711,7 +738,7 @@ private fun TextureGrid(viewer: BundleViewer, entries: List<ImageEntry>) {
             var visible by remember { mutableStateOf(false) }
             val image = if (visible) rememberImage(viewer, entry, 512) else null
             val open = rememberOpenPreview { m ->
-                val shown = image ?: rememberImage(viewer, entry, 512)
+                val shown = rememberImage(viewer, entry) ?: image
                 if (shown != null) Image(shown, null, contentScale = ContentScale.Fit, modifier = m)
             }
             Column(Modifier.width(96.dp).onVisibilityChanged(minFractionVisible = 0f) { visible = it }) {
@@ -757,22 +784,30 @@ private fun StoryPanel(viewer: BundleViewer, sets: List<FaceSet>) {
     val labels = sets.indices.map { stringResource(R.string.viewer_portrait_label, it + 1) }
     PreviewChoices(labels, Modifier.padding(vertical = 8.dp), changed = sets.marked { it.changedBy(viewer.file.appliedObjects) }) { index ->
         val set = sets[index]
-        val body = rememberImage(viewer, set.body)
+        val body = rememberImage(viewer, set.body, ViewerDecode.CARD_SIDE)
         val faces = set.faces.map {
             if (it.label.toIntOrNull() != null) stringResource(R.string.viewer_expression_label, it.label) else it.label
         }
         PreviewChoices(faces.ifEmpty { listOf("") }, tabsBelow = true, changed = set.faces.marked { it.image.texture.changedBy(viewer.file.appliedObjects) }) { faceIndex ->
             val selected = set.faces.getOrNull(faceIndex)
-            val face = selected?.let { rememberImage(viewer, it.image, if (it.wholeBody) 2048 else 1024) }
             val wholeBody = selected?.wholeBody == true
-            val open = rememberOpenPreview { m -> Portrait(set, body, face, wholeBody, m) }
+            val slot = rememberPreviewSlot()
+            val fullscreen = LocalFullscreen.current.shown
             val zoom = remember(set, selected) { ZoomState() }
+            val zoomed by remember(zoom) { derivedStateOf { zoom.zoomed } }
+            val detailed = slot.active(fullscreen) && (zoomed || fullscreen != null)
+            val shown = if (detailed && !wholeBody) rememberImage(viewer, set.body) ?: body else body
+            val face = selected?.let {
+                val card = rememberImage(viewer, it.image, if (wholeBody) ViewerDecode.CARD_SIDE else 1024)
+                if (detailed && wholeBody) rememberImage(viewer, it.image) ?: card else card
+            }
+            val open = rememberOpenPreview(slot = slot) { m -> Portrait(set, shown, face, wholeBody, m) }
             Box(
                 // Room for the whole figure, which in a narrow column takes less than half the window.
                 Modifier.padding(horizontal = 12.dp).previewFrame(0.7f, windowSize().height * 0.55f).clip(RoundedCornerShape(12.dp))
                     .background(MiuixTheme.colorScheme.surfaceContainer).zoomable(zoom, open),
             ) {
-                Portrait(set, body, face, wholeBody, Modifier.fillMaxSize().zoomed(zoom))
+                Portrait(set, shown, face, wholeBody, Modifier.fillMaxSize().zoomed(zoom))
             }
         }
     }

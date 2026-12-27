@@ -1,6 +1,5 @@
 package org.qaqrevival.amr.unity.spine
 
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -24,11 +23,13 @@ class SkeletonJson(private val atlas: SpineAtlas?) {
 
     fun read(text: String): SkeletonData {
         linkedMeshes.clear()
-        val root = Json.parseToJsonElement(text.removePrefix("\uFEFF")).jsonObj ?: error("Not a skeleton")
+        val document = SkeletonDocument(text)
+        val root = document.setup()
         val skeleton = root.obj("skeleton")
         val version = skeleton?.str("spine").orEmpty()
         if (version.isNotEmpty() && (!SkeletonVersion.supported(version) ||
-                version.startsWith("4.") && !gameTimelines(root))) throw SkeletonBinary.UnsupportedVersion(version)
+                version.startsWith("4.") && (root["bones"] !is JsonArray || skeleton?.containsKey("referenceScale") == true ||
+                    "physics" in root || "constraints" in root))) throw SkeletonBinary.UnsupportedVersion(version)
         val data = SkeletonData(version.ifEmpty { "3.8" })
         skeleton?.let {
             data.hash = it.str("hash").orEmpty()
@@ -178,7 +179,8 @@ class SkeletonJson(private val atlas: SpineAtlas?) {
 
         root.obj("events")?.keys?.forEach { data.events += EventData(it) }
 
-        root.obj("animations")?.forEach { (name, value) ->
+        document.animations { name, value ->
+            if (version.startsWith("4.") && !gameTimelines(value)) throw SkeletonBinary.UnsupportedVersion(version)
             value.jsonObj?.let { data.animations += readAnimation(name, it, data, slotsByName, bonesByName) }
         }
         return data
@@ -474,21 +476,17 @@ class SkeletonJson(private val atlas: SpineAtlas?) {
 
     private companion object {
         /** Newer 4.x timeline types cannot be represented by the game's reader. */
-        fun gameTimelines(root: JsonObject): Boolean {
-            if (root["bones"] !is JsonArray || root.obj("skeleton")?.containsKey("referenceScale") == true ||
-                "physics" in root || "constraints" in root) return false
-            for (item in root.obj("animations")?.values.orEmpty()) {
-                val animation = item.jsonObj ?: return false
-                if ("attachments" in animation || "physics" in animation) return false
-                for (slot in animation.obj("slots")?.values.orEmpty()) {
-                    val keys = slot.jsonObj?.keys ?: return false
-                    if (keys.any { it != "attachment" && it != "color" && it != "twoColor" }) return false
-                }
-                for (bone in animation.obj("bones")?.values.orEmpty()) {
-                    val timelines = bone.jsonObj ?: return false
-                    if (timelines.keys.any { it != "rotate" && it != "translate" && it != "scale" && it != "shear" } ||
-                        timelines.arr("rotate").any { it.jsonObj?.containsKey("value") == true }) return false
-                }
+        fun gameTimelines(item: JsonElement): Boolean {
+            val animation = item.jsonObj ?: return false
+            if ("attachments" in animation || "physics" in animation) return false
+            for (slot in animation.obj("slots")?.values.orEmpty()) {
+                val keys = slot.jsonObj?.keys ?: return false
+                if (keys.any { it != "attachment" && it != "color" && it != "twoColor" }) return false
+            }
+            for (bone in animation.obj("bones")?.values.orEmpty()) {
+                val timelines = bone.jsonObj ?: return false
+                if (timelines.keys.any { it != "rotate" && it != "translate" && it != "scale" && it != "shear" } ||
+                    timelines.arr("rotate").any { it.jsonObj?.containsKey("value") == true }) return false
             }
             return true
         }

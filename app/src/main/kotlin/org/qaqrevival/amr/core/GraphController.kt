@@ -220,8 +220,9 @@ class GraphController(private val graph: AppGraph) : AmrController {
             val info = graph.library.get(target.removePrefix(ViewerTarget.MOD))?.info
             listOfNotNull(info?.file?.takeIf { it.kind == FileKind.BUNDLE }?.let { file ->
                 ViewerFile("${info.id}/${file.path}", file.logical ?: file.origin.ifEmpty { file.path }, ContentTypes.classify(file.logical),
-                    file.size, file.delta.orEmpty().toSet(), textureOnly = file.textureOnly, local = { graph.library.openPreview(info) },
+                    file.size, file.delta.orEmpty().toSet(), textureOnly = file.textureOnly, local = { graph.library.viewerContents(info) },
                     revision = file.sha1,
+                    still = info.previews.firstOrNull { it.startsWith("render") }?.let { graph.library.previewOf(info.id, it) },
                     original = file.logical?.let { logical -> suspend {
                         withContext(Dispatchers.IO) {
                             val session = graph.games.session()

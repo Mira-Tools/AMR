@@ -89,9 +89,11 @@ class ViewerFile(
     val textureOnly: Boolean = false,
     val original: (suspend () -> ByteArray?)? = null,
     /** Local Mods can be unpacked a block at a time under the viewer's decode lock. */
-    val local: (() -> org.qaqrevival.amr.unity.bundle.BundleFile)? = null,
+    val local: (() -> org.qaqrevival.amr.unity.assets.BundleContents)? = null,
     /** The checksum already recorded by import, refresh or the game's manifest. */
     val revision: String? = null,
+    /** Existing import thumbnail, if one was rendered for this animation. */
+    val still: java.io.File? = null,
     val read: suspend () -> ByteArray,
 ) {
     val hasVisualPreview = type != ContentTypes.VOICE && type != ContentTypes.SOUND && type != ContentTypes.MUSIC
