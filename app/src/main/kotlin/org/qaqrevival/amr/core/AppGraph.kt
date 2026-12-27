@@ -41,7 +41,7 @@ class AppGraph(val app: Application) {
         }
     })
     val settings = SettingsRepository(app, scope, log)
-    val access = AccessManager(app, settings, log)
+    val access = AccessManager(app, settings, log, scope)
     val catalog = CharacterCatalog(app)
     // Resolve external storage once on the library worker, not three times on the UI thread.
     private val storage by lazy { app.getExternalFilesDir(null) ?: app.filesDir }

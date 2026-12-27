@@ -20,6 +20,7 @@ kotlinx-coroutines = "1.11.0"
 kotlinx-serialization = "1.13.0"
 libsu = "6.0.0"
 miuix = "0.9.5-rc06"
+porter = "0.9.1"
 shizuku = "13.1.5"
 xz = "1.13"
 zip4j = "2.12.0"
@@ -60,6 +61,7 @@ miuix-desktop-icons = { module = "top.yukonga.miuix.kmp:miuix-icons-symbol-deskt
 miuix-desktop-nav = { module = "top.yukonga.miuix.kmp:miuix-nav-desktop", version.ref = "miuix" }
 miuix-desktop-preference = { module = "top.yukonga.miuix.kmp:miuix-preference-desktop", version.ref = "miuix" }
 miuix-desktop-ui = { module = "top.yukonga.miuix.kmp:miuix-ui-desktop", version.ref = "miuix" }
+porter-sdk = { module = "com.github.d4rken-org.porter-api:sdk", version.ref = "porter" }
 shizuku-api = { module = "dev.rikka.shizuku:api", version.ref = "shizuku" }
 shizuku-provider = { module = "dev.rikka.shizuku:provider", version.ref = "shizuku" }
 xz = { module = "org.tukaani:xz", version.ref = "xz" }

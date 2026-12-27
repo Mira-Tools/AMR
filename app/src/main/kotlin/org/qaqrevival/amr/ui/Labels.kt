@@ -82,10 +82,10 @@ fun warningText(warning: ModWarning): String = when (warning.code) {
 @ReadOnlyComposable
 fun accessLabel(state: AccessState): String = when (state) {
     AccessState.Idle -> stringResource(R.string.access_idle)
-    is AccessState.Connecting -> stringResource(R.string.access_connecting, state.mode.label)
-    is AccessState.Ready -> stringResource(R.string.access_ready, state.mode.label, state.identity)
-    is AccessState.NeedsPermission -> stringResource(R.string.access_waiting_permission, state.mode.label)
-    is AccessState.Unavailable -> stringResource(R.string.access_unavailable, state.mode.label, state.reason)
+    is AccessState.Connecting -> stringResource(R.string.access_connecting, state.label)
+    is AccessState.Ready -> stringResource(R.string.access_ready, state.label, state.identity)
+    is AccessState.NeedsPermission -> stringResource(R.string.access_waiting_permission, state.label)
+    is AccessState.Unavailable -> stringResource(R.string.access_unavailable, state.label, state.reason)
 }
 
 /** Short name of the selected client, e.g. "官服". */

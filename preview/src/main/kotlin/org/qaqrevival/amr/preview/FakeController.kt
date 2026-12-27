@@ -29,6 +29,7 @@ import org.qaqrevival.amr.library.PartRef
 import org.qaqrevival.amr.library.choose
 import org.qaqrevival.amr.privileged.AccessMode
 import org.qaqrevival.amr.privileged.AccessState
+import org.qaqrevival.amr.privileged.PorterStatus
 import org.qaqrevival.amr.privileged.RemoteEntry
 import org.qaqrevival.amr.privileged.ShizukuStatus
 import org.qaqrevival.amr.ui.AmrController
@@ -171,12 +172,19 @@ class FakeController(private val scope: CoroutineScope, scenario: Scenario, data
     override val languageSupported = true
     override val rootLikely = true
 
-    private var shizuku = ShizukuStatus(installed = true, running = true, granted = false, version = 13)
+    private var shizuku = if (scenario == Scenario.FRESH) ShizukuStatus(false, false, false, 0)
+        else ShizukuStatus(installed = true, running = true, granted = false, version = 13)
+    private var porter = if (scenario == Scenario.FRESH) PorterStatus.MISSING else PorterStatus.NEEDS_PERMISSION
 
     override fun operator(id: String): Operator? = operatorIndex[id.lowercase()]
     override fun skin(id: String): Skin? = skinIndex.skinByName(id)
     override fun preview(modId: String, name: String): File = File(library, "$modId/previews/$name")
     override fun shizukuStatus(): ShizukuStatus = shizuku
+    override suspend fun porterStatus() = porter
+    override fun openAccessManager(mode: AccessMode) {
+        if (mode == AccessMode.PORTER) porter = PorterStatus.NEEDS_PERMISSION
+        if (mode == AccessMode.SHIZUKU) shizuku = shizuku.copy(running = true)
+    }
 
     // ---- viewer: bundles from `-Pamr.samples`, named by game path with `__` for `/` --------------
 
@@ -452,6 +460,7 @@ class FakeController(private val scope: CoroutineScope, scenario: Scenario, data
             access.value = AccessState.Connecting(mode)
             delay(700)
             if (mode == AccessMode.SHIZUKU) shizuku = shizuku.copy(granted = true)
+            if (mode == AccessMode.PORTER) porter = PorterStatus.GRANTED
             access.value = AccessState.Ready(mode, if (mode == AccessMode.ROOT) 0 else 2000)
             if (game.value.installed.isEmpty()) {
                 game.value = GameStatus(

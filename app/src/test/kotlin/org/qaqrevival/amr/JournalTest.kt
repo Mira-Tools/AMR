@@ -6,8 +6,6 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.qaqrevival.amr.core.LogFilter
 import org.qaqrevival.amr.core.OperationLog
-import org.qaqrevival.amr.privileged.AccessMode.*
-import org.qaqrevival.amr.privileged.accessOrder
 import java.io.StringWriter
 
 class JournalTest {
@@ -22,17 +20,6 @@ class JournalTest {
         assertTrue(output.toString().contains("AMR ${BuildConfig.VERSION_NAME}"))
         assertTrue(output.toString().contains("Java heap limit="))
         assertTrue(output.toString().contains("sampledPeak="))
-    }
-
-    @Test fun successfulModeIsLazyAndManualChoiceNeverFallsThrough() {
-        val never = { error("unneeded probe") }
-        assertEquals(SHIZUKU, accessOrder(null, SHIZUKU, never, never).first())
-        assertEquals(ROOT, accessOrder(null, ROOT, never, never).first())
-        assertEquals(SHIZUKU, accessOrder(null, null, { true }, never).first())
-        assertEquals(listOf(SHIZUKU), accessOrder(SHIZUKU, ROOT, never, never).toList())
-        assertEquals(listOf(ROOT), accessOrder(ROOT, SHIZUKU, never, never).toList())
-        assertEquals(listOf(SHIZUKU, ROOT), accessOrder(null, SHIZUKU, never, { true }).toList())
-        assertEquals(listOf(ROOT, SHIZUKU), accessOrder(null, ROOT, never, never).toList())
     }
 
     @Test fun retainsAndSearchesOlderEntriesAcrossRestartAndExpiresOnlyByAge() {

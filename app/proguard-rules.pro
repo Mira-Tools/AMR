@@ -1,4 +1,4 @@
-# Shizuku and libsu instantiate these by class name in the privileged process.
+# Porter, Shizuku/Sui and libsu instantiate these by class name in the privileged process.
 # The AIDL interface itself may be renamed: both ends are in this APK and it is addressed by its descriptor string.
 -keep class org.qaqrevival.amr.privileged.PrivilegedService { <init>(...); }
 -keep class org.qaqrevival.amr.privileged.RootServiceHost { <init>(...); }

@@ -12,8 +12,7 @@ import java.security.MessageDigest
 import kotlin.system.exitProcess
 
 /**
- * Runs inside the privileged process: as root through libsu, or as shell through Shizuku.
- * Only java.io and Os calls are used here; the app context is not available under Shizuku.
+ * Runs as root or shell. User services hosted by Porter, Shizuku or Sui have no app context.
  */
 @Keep
 class PrivilegedService() : IPrivilegedService.Stub() {
@@ -205,7 +204,7 @@ class PrivilegedService() : IPrivilegedService.Stub() {
      * group, mode and SELinux label of the folder it is in. A new file gets the group, mode and
      * label but keeps root as its owner: the game reaches its files through the storage layer,
      * which goes by the group, and the owner is what tells a file this app wrote from the game's
-     * own, as it does under Shizuku, where files stay owned by shell.
+     * own, as it does in shell mode, where files stay owned by shell.
      */
     private fun adoptFolderOwner(file: File) {
         if (Process.myUid() != 0) return

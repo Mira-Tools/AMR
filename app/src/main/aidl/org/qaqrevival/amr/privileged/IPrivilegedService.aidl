@@ -1,11 +1,11 @@
 package org.qaqrevival.amr.privileged;
 
 /**
- * File access that runs as root (libsu RootService) or as shell (Shizuku UserService).
+ * File access as root or shell through libsu, Porter, Shizuku or Sui.
  * Paths are absolute. Failures throw IllegalStateException with a readable message.
  */
 interface IPrivilegedService {
-    /** Shizuku tears the service down through this transaction. */
+    /** Porter and Shizuku/Sui share this user service teardown transaction. */
     void destroy() = 16777114;
 
     int uid() = 1;

@@ -4,7 +4,7 @@
 
 ## 功能
 
-- 通过 Root 或 Shizuku 读写游戏资源
+- 通过 Root、Porter、Shizuku 或 Sui 读写游戏资源
 - 在部位页点未选版本的「与使用中对比」，直接查看当前版本和候选版本。支持上下并列、透明度叠图、双指同步缩放和差异高亮。点「定位」可跳到差异处。可匹配的单页小人能在同一姿势和图集间切换。版本对比读取未增强的原始贴图，结果不会触发选择或删除。
 - 散装干员 PNG 可从文件选择器多选，也可导入不含 AB 的文件夹或压缩包。先连接游戏并下载对应资源。支持 `illust_char_003_kalts_2.png`、`build_char_…`、`front_char_…`、`back_char_…`，服装编号的 `#`、`@` 和 `_` 等价，半身图的 `b` 后缀单独匹配。同目录的 `[alpha]`、`[alphe]` 或 `_alpha` 遮罩取红通道，也识别旧版 `干员ID__texture_服装ID[alpha].png`。若同名骨骼或图集随附，须成对提供且与游戏原版一致。只支持可唯一定位的静态图和单页小人。含 AB 的包仍按原有封面规则处理。
 - 散图导入时在本地库生成可预览的 Android AB 快照，应用时只移植已确认的贴图及配套透明通道。游戏更新后会重新验证目标。一个目录的同包贴图归为一个 MOD，存储空间需要计入快照大小。
@@ -38,8 +38,14 @@
 在 [Releases](../../releases) 下载 APK。
 
 - Android 12 及以上
-- 已安装 Root 或 Shizuku
+- 具备 Root 权限，或已启用 Porter、Shizuku、Sui 中的一种
 - 支持官服、B 服、国际服、日服、韩服和繁中服
+
+### 连接与授权
+
+- [Porter](https://github.com/d4rken-org/porter/releases) 启动服务后，在 AMR 的「连接与授权」点「授权并使用 Porter」。AMR 通过原生 SDK 连接，无需安装 Porter Compatibility。
+- [Shizuku](https://github.com/thedjchi/Shizuku/releases) 可通过无线调试或 Root 启动。已启用 [Sui](https://github.com/XiaoTong6666/Sui/releases) 的设备使用同一个入口，AMR 会自动识别 Sui，并显示实际的 root 或 shell 身份。
+- 「自动选择」优先复用上次成功的方式。点某个方式的「使用」会固定该方式，重新开启「自动选择」即可恢复自动切换。
 
 ## 构建
 

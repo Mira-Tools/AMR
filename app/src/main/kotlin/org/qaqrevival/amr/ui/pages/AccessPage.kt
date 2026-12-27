@@ -21,13 +21,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import org.qaqrevival.amr.privileged.ShizukuStatus
 import org.qaqrevival.amr.R
 import org.qaqrevival.amr.privileged.AccessMode
 import org.qaqrevival.amr.privileged.AccessState
+import org.qaqrevival.amr.privileged.PorterStatus
+import org.qaqrevival.amr.privileged.ShizukuStatus
+import org.qaqrevival.amr.privileged.accessOrder
 import org.qaqrevival.amr.ui.ActionTone
 import org.qaqrevival.amr.ui.AmrColors
 import org.qaqrevival.amr.ui.AmrDimens
@@ -39,6 +41,7 @@ import org.qaqrevival.amr.ui.PageScaffold
 import org.qaqrevival.amr.ui.StatusDot
 import org.qaqrevival.amr.ui.Tag
 import org.qaqrevival.amr.ui.Wide
+import org.qaqrevival.amr.ui.accessLabel
 import org.qaqrevival.amr.ui.cardColumns
 import org.qaqrevival.amr.ui.cards
 import top.yukonga.miuix.kmp.basic.Card
@@ -52,20 +55,23 @@ fun AccessPage() {
     val navigator = LocalNavigator.current
     val access by amr.access.collectAsState()
     val settings by amr.settings.collectAsState()
+    var porter by remember { mutableStateOf(PorterStatus.MISSING) }
     var shizuku by remember { mutableStateOf(ShizukuStatus(false, false, false, 0)) }
     var rootLikely by remember { mutableStateOf(false) }
     LaunchedEffect(amr) { rootLikely = withContext(Dispatchers.IO) { amr.rootLikely } }
-    // Shizuku is started and granted in another app; keep its state fresh while this page shows.
-    LaunchedEffect(Unit) {
+    // Both managers can be started or granted outside AMR.
+    LaunchedEffect(amr) {
         while (true) {
             shizuku = withContext(Dispatchers.IO) { amr.shizukuStatus() }
+            porter = amr.porterStatus()
             delay(1000)
         }
     }
     val connecting = access is AccessState.Connecting
+    val active = (access as? AccessState.Ready)?.mode
 
-    PageScaffold(title = stringResource(R.string.access_page_title), maxWidth = Wide.Column, onBack = { navigator.pop() }) { padding, modifier ->
-        val columns = cardColumns(max = 2)
+    PageScaffold(title = stringResource(R.string.access_page_title), maxWidth = Wide.Grid, onBack = { navigator.pop() }) { padding, modifier ->
+        val columns = if (cardColumns() >= 3) 3 else 1
         LazyColumn(modifier = modifier, contentPadding = padding) {
             item("state") {
                 Card(Modifier.padding(horizontal = AmrDimens.Page).padding(bottom = AmrDimens.Gap).fillMaxWidth()) {
@@ -83,11 +89,8 @@ fun AccessPage() {
                             Text(stringResource(R.string.access_current), style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                             Text(
                                 when (val state = access) {
-                                    is AccessState.Ready -> stringResource(R.string.access_connected, state.mode.label, state.identity)
-                                    is AccessState.Connecting -> stringResource(R.string.access_connecting, state.mode.label)
-                                    is AccessState.NeedsPermission -> stringResource(R.string.access_waiting_permission, state.mode.label)
-                                    is AccessState.Unavailable -> stringResource(R.string.access_unavailable, state.mode.label, state.reason)
-                                    AccessState.Idle -> stringResource(R.string.access_idle)
+                                    is AccessState.Ready -> stringResource(R.string.access_connected, state.label, state.identity)
+                                    else -> accessLabel(state)
                                 },
                                 style = MiuixTheme.textStyles.headline2,
                                 fontWeight = FontWeight.Medium,
@@ -96,37 +99,70 @@ fun AccessPage() {
                     }
                 }
             }
-            cards(listOf(AccessMode.ROOT, AccessMode.SHIZUKU), columns, key = { it }) { mode ->
-                if (mode == AccessMode.ROOT) MethodCard(
-                    name = "Root",
-                    hint = stringResource(if (rootLikely) R.string.access_root_found else R.string.access_root_not_found),
-                    chosen = settings.accessMode == AccessMode.ROOT,
-                    active = (access as? AccessState.Ready)?.mode == AccessMode.ROOT,
-                    action = stringResource(R.string.access_use_root),
-                    enabled = !connecting,
-                    onUse = { amr.connect(AccessMode.ROOT) },
-                )
-                else MethodCard(
-                    name = "Shizuku",
-                    hint = when {
-                        !shizuku.installed -> stringResource(R.string.access_shizuku_missing_hint)
-                        !shizuku.running -> stringResource(R.string.access_shizuku_stopped_hint)
-                        !shizuku.granted -> stringResource(R.string.access_shizuku_ungranted_hint, shizuku.version)
-                        else -> stringResource(R.string.access_shizuku_ready_hint, shizuku.version)
-                    },
-                    chosen = settings.accessMode == AccessMode.SHIZUKU,
-                    active = (access as? AccessState.Ready)?.mode == AccessMode.SHIZUKU,
-                    action = stringResource(if (shizuku.granted) R.string.access_use_shizuku else R.string.access_grant_shizuku),
-                    enabled = shizuku.running && !connecting,
-                    onUse = { amr.connect(AccessMode.SHIZUKU) },
-                )
+            cards(AccessMode.entries, columns, key = { it }) { mode ->
+                val chosen = settings.accessMode == mode
+                when (mode) {
+                    AccessMode.ROOT -> MethodCard(
+                        name = mode.label,
+                        hint = stringResource(if (rootLikely) R.string.access_root_found else R.string.access_root_not_found),
+                        chosen = chosen,
+                        active = active == mode,
+                        action = stringResource(R.string.access_use_root),
+                        enabled = !connecting,
+                        onUse = { amr.connect(mode) },
+                    )
+                    AccessMode.PORTER -> {
+                        val (action, onUse) = when (porter) {
+                            PorterStatus.GRANTED -> R.string.access_use to { amr.connect(mode) }
+                            PorterStatus.NEEDS_PERMISSION -> R.string.access_grant to { amr.connect(mode) }
+                            PorterStatus.STOPPED, PorterStatus.BLOCKED -> R.string.access_open to { amr.openAccessManager(mode) }
+                            PorterStatus.UPDATE_AMR -> R.string.access_update_amr to { amr.openUrl("https://github.com/${amr.info.repository}/releases") }
+                            else -> R.string.access_get to { amr.openUrl("https://github.com/d4rken-org/porter/releases") }
+                        }
+                        MethodCard(
+                            name = mode.label,
+                            hint = stringResource(porter.hint),
+                            chosen = chosen,
+                            active = active == mode,
+                            action = stringResource(action, mode.label),
+                            enabled = !connecting,
+                            onUse = onUse,
+                        )
+                    }
+                    AccessMode.SHIZUKU -> MethodCard(
+                        name = if (shizuku.running) shizuku.label else "Shizuku / Sui",
+                        hint = when {
+                            !shizuku.installed -> stringResource(R.string.access_shizuku_missing_hint)
+                            !shizuku.running -> stringResource(R.string.access_shizuku_stopped_hint)
+                            !shizuku.granted -> stringResource(R.string.access_shizuku_ungranted_hint, shizuku.label, shizuku.version)
+                            else -> stringResource(R.string.access_shizuku_ready_hint, shizuku.label, shizuku.version)
+                        },
+                        chosen = chosen,
+                        active = active == mode,
+                        action = stringResource(when {
+                            !shizuku.installed -> R.string.access_get
+                            !shizuku.running -> R.string.access_open
+                            shizuku.granted -> R.string.access_use
+                            else -> R.string.access_grant
+                        }, shizuku.label),
+                        enabled = !connecting,
+                        onUse = {
+                            when {
+                                !shizuku.installed -> amr.openUrl("https://github.com/thedjchi/Shizuku/releases")
+                                !shizuku.running -> amr.openAccessManager(mode)
+                                else -> amr.connect(mode)
+                            }
+                        },
+                        onGetSui = if (shizuku.installed) null else ({ amr.openUrl("https://github.com/XiaoTong6666/Sui/releases") }),
+                    )
+                }
             }
             item("auto") {
                 Card(Modifier.padding(horizontal = AmrDimens.Page).padding(bottom = AmrDimens.Gap).fillMaxWidth()) {
                     SwitchPreference(
                         checked = settings.accessMode == null,
                         onCheckedChange = { auto ->
-                            val current = (access as? AccessState.Ready)?.mode ?: if (rootLikely) AccessMode.ROOT else AccessMode.SHIZUKU
+                            val current = active ?: accessOrder(null, null, { shizuku }, { rootLikely }, porter).first()
                             amr.setAccessMode(if (auto) null else current)
                         },
                         title = stringResource(R.string.access_auto),
@@ -141,7 +177,10 @@ fun AccessPage() {
 }
 
 @Composable
-private fun MethodCard(name: String, hint: String, chosen: Boolean, active: Boolean, action: String, enabled: Boolean, onUse: () -> Unit) {
+private fun MethodCard(
+    name: String, hint: String, chosen: Boolean, active: Boolean,
+    action: String, enabled: Boolean, onUse: () -> Unit, onGetSui: (() -> Unit)? = null,
+) {
     Card(Modifier.padding(horizontal = AmrDimens.Page).padding(bottom = AmrDimens.Gap).fillMaxWidth()) {
         Column(Modifier.padding(AmrDimens.Card)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -150,9 +189,9 @@ private fun MethodCard(name: String, hint: String, chosen: Boolean, active: Bool
             }
             Spacer(Modifier.height(4.dp))
             Text(hint, style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-            // The way in use needs no button; the other offers its switch beside the text.
             if (!active) {
-                Row(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalArrangement = Arrangement.End) {
+                Row(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                    if (onGetSui != null) InlineAction(stringResource(R.string.access_get, "Sui"), onGetSui, enabled = enabled)
                     InlineAction(action, onUse, enabled = enabled, tone = if (chosen) ActionTone.Primary else ActionTone.Neutral)
                 }
             }

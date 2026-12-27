@@ -24,7 +24,10 @@ dependencyResolutionManagement {
         google()
         mavenCentral()
         maven("https://jitpack.io") {
-            content { includeGroup("com.github.topjohnwu.libsu") }
+            content {
+                includeGroup("com.github.topjohnwu.libsu")
+                includeGroup("com.github.d4rken-org.porter-api")
+            }
         }
     }
 }

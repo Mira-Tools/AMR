@@ -94,7 +94,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
 
 /**
  * Background check: notices a game update and, when allowed, lays what is in use over the new files.
- * Needs root, or Shizuku running with permission; otherwise it quietly does nothing.
+ * Needs root or an authorized file service. Otherwise it quietly does nothing.
  */
 class UpdateCheckWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {

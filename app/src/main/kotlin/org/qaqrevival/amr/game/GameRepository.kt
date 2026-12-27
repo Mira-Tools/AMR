@@ -14,7 +14,7 @@ import org.qaqrevival.amr.R
 import org.qaqrevival.amr.core.SettingsRepository
 import org.qaqrevival.amr.engine.GameSession
 import org.qaqrevival.amr.privileged.AccessManager
-import org.qaqrevival.amr.privileged.AccessMode
+import org.qaqrevival.amr.privileged.AccessState
 import org.qaqrevival.amr.privileged.RemoteFs
 import org.qaqrevival.amr.unity.ark.ResourceManifest
 import java.io.IOException
@@ -91,14 +91,18 @@ class GameRepository(
 
     /**
      * Re-reads the installed clients and, when access is already available (or has never been
-     * tried), the resource version. A refused root or Shizuku request is not repeated here; the
-     * user retries from the access page.
+     * tried), the resource version. The user retries refused requests from the access page.
      */
     suspend fun refresh() {
         val state = access.state.value
-        if (state is org.qaqrevival.amr.privileged.AccessState.Unavailable || state is org.qaqrevival.amr.privileged.AccessState.NeedsPermission) {
+        val error = when (state) {
+            is AccessState.Unavailable -> state.reason
+            is AccessState.NeedsPermission -> context.getString(R.string.access_needs_permission, state.label)
+            else -> null
+        }
+        if (error != null) {
             refreshInstalled()
-            _status.update { it.copy(error = (state as? org.qaqrevival.amr.privileged.AccessState.Unavailable)?.reason ?: context.getString(R.string.access_needs_shizuku_permission)) }
+            _status.update { it.copy(error = error) }
             return
         }
         runCatching { session(askPermission = false) }.onFailure { error ->

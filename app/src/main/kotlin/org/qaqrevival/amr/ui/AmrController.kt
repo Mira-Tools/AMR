@@ -19,6 +19,7 @@ import org.qaqrevival.amr.library.LibraryMod
 import org.qaqrevival.amr.library.PartRef
 import org.qaqrevival.amr.privileged.AccessMode
 import org.qaqrevival.amr.privileged.AccessState
+import org.qaqrevival.amr.privileged.PorterStatus
 import org.qaqrevival.amr.privileged.RemoteEntry
 import org.qaqrevival.amr.privileged.ShizukuStatus
 import org.qaqrevival.amr.viewer.ViewerFile
@@ -95,6 +96,8 @@ interface AmrController {
     fun skin(id: String): Skin?
     fun preview(modId: String, name: String): File
     fun shizukuStatus(): ShizukuStatus
+    suspend fun porterStatus(): PorterStatus
+    fun openAccessManager(mode: AccessMode)
 
     // ---- game ----------------------------------------------------------------------------------
     /** Re-reads the installed clients and the pending-repair report. */

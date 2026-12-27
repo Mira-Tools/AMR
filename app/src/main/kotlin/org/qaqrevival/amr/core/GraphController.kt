@@ -42,8 +42,10 @@ import org.qaqrevival.amr.library.storyInventory
 import org.qaqrevival.amr.privileged.AccessManager
 import org.qaqrevival.amr.privileged.AccessMode
 import org.qaqrevival.amr.privileged.AccessState
+import org.qaqrevival.amr.privileged.PorterStatus
 import org.qaqrevival.amr.privileged.RemoteEntry
 import org.qaqrevival.amr.privileged.ShizukuStatus
+import org.qaqrevival.amr.privileged.porterStatus
 import org.qaqrevival.amr.ui.AmrController
 import org.qaqrevival.amr.ui.AppInfo
 import org.qaqrevival.amr.work.AppVisibility
@@ -167,6 +169,19 @@ class GraphController(private val graph: AppGraph) : AmrController {
     override fun skin(id: String): Skin? = graph.catalog.skin(id)?.second
     override fun preview(modId: String, name: String): File = graph.library.previewOf(modId, name)
     override fun shizukuStatus(): ShizukuStatus = graph.access.shizukuStatus()
+    override suspend fun porterStatus(): PorterStatus = porterStatus(app)
+
+    override fun openAccessManager(mode: AccessMode) {
+        val packageName = when (mode) {
+            AccessMode.PORTER -> "eu.darken.porter"
+            AccessMode.SHIZUKU -> AccessManager.SHIZUKU_PACKAGE
+            AccessMode.ROOT -> return
+        }
+        val intent = app.packageManager.getLaunchIntentForPackage(packageName)
+        if (intent == null || runCatching { app.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isFailure) {
+            openUrl(if (mode == AccessMode.PORTER) "https://porter.darken.eu/setup" else "https://github.com/thedjchi/Shizuku/wiki")
+        }
+    }
 
     // ---- viewer --------------------------------------------------------------------------------
 

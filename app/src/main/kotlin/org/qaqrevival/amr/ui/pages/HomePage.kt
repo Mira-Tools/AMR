@@ -404,7 +404,7 @@ private fun AccessChip(access: AccessState, onClick: () -> Unit) {
         Spacer(Modifier.width(6.dp))
         Text(
             when (access) {
-                is AccessState.Ready -> access.mode.label
+                is AccessState.Ready -> access.label
                 is AccessState.Connecting -> "…"
                 else -> stringResource(R.string.access_idle)
             },
