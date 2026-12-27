@@ -27,6 +27,8 @@ data class AppliedBundle(
     val enhancementVersion: Int = 0,
     val excludedParts: Set<String> = emptySet(),
     val revision: String? = null,
+    /** Older dynamic artwork could still carry the Mod editor's version. */
+    val gameSpineVersion: Boolean = false,
 )
 
 @Serializable

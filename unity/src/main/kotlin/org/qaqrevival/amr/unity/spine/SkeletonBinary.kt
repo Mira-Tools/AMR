@@ -15,13 +15,13 @@ class SkeletonBinary(private val atlas: SpineAtlas?) {
     private val linkedMeshes = ArrayList<LinkedMesh>()
     private val weights = VertexWeights()
 
-    fun read(bytes: ByteArray): SkeletonData {
+    fun read(bytes: ByteArray, requireComplete: Boolean = false): SkeletonData {
         input = Input(bytes)
         linkedMeshes.clear()
         eventAudio.clear()
         val hash = input.string().orEmpty()
         val version = input.string().orEmpty()
-        if (!version.startsWith("3.8")) throw UnsupportedVersion(version.ifEmpty { "?" })
+        if (!SkeletonVersion.supported(version)) throw UnsupportedVersion(version.ifEmpty { "?" })
         val data = SkeletonData(version)
         data.hash = hash
         data.x = input.float()
@@ -153,6 +153,9 @@ class SkeletonBinary(private val atlas: SpineAtlas?) {
             val name = input.string().orEmpty()
             data.animations += readAnimation(name, data)
         }
+        if (requireComplete || version.startsWith("4.")) {
+            check(input.pos == bytes.size) { "Spine skeleton has trailing data" }
+        }
         return data
     }
 
@@ -207,7 +210,7 @@ class SkeletonBinary(private val atlas: SpineAtlas?) {
                 return region
             }
             1 -> { // bounding box
-                val vertexCount = input.varint()
+                val vertexCount = input.count(1)
                 val box = BoundingBoxAttachment(name)
                 readVertices(box, vertexCount)
                 if (nonessential) input.int()
@@ -217,9 +220,9 @@ class SkeletonBinary(private val atlas: SpineAtlas?) {
                 val path = input.stringRef() ?: name
                 val mesh = MeshAttachment(name, path)
                 rgba(input.int(), mesh.color)
-                val vertexCount = input.varint()
+                val vertexCount = input.count(1)
                 mesh.regionUVs = FloatArray(vertexCount shl 1) { input.float() }
-                mesh.triangles = ShortArray(input.varint()) { input.short() }
+                mesh.triangles = ShortArray(input.count(2)) { input.short() }
                 readVertices(mesh, vertexCount)
                 mesh.hullLength = input.varint() shl 1
                 if (nonessential) {
@@ -250,7 +253,7 @@ class SkeletonBinary(private val atlas: SpineAtlas?) {
                 val path = PathAttachment(name)
                 path.closed = input.boolean()
                 path.constantSpeed = input.boolean()
-                val vertexCount = input.varint()
+                val vertexCount = input.count(1)
                 readVertices(path, vertexCount)
                 path.lengths = FloatArray(vertexCount / 3) { input.float() }
                 if (nonessential) input.int()
@@ -267,7 +270,7 @@ class SkeletonBinary(private val atlas: SpineAtlas?) {
             6 -> { // clipping
                 val clip = ClippingAttachment(name)
                 val endSlot = input.varint()
-                val vertexCount = input.varint()
+                val vertexCount = input.count(1)
                 readVertices(clip, vertexCount)
                 if (nonessential) input.int()
                 clip.endSlot = data.slots.getOrNull(endSlot)
@@ -302,7 +305,7 @@ class SkeletonBinary(private val atlas: SpineAtlas?) {
             val slotIndex = input.varint()
             repeat(input.varint()) {
                 val type = input.byte()
-                val frameCount = input.varint()
+                val frameCount = input.count(5)
                 when (type) {
                     0 -> {
                         val t = AttachmentTimeline(frameCount, slotIndex)
@@ -330,7 +333,7 @@ class SkeletonBinary(private val atlas: SpineAtlas?) {
             val boneIndex = input.varint()
             repeat(input.varint()) {
                 val type = input.byte()
-                val frameCount = input.varint()
+                val frameCount = input.count(5)
                 when (type) {
                     0 -> {
                         val t = RotateTimeline(frameCount, boneIndex)
@@ -360,7 +363,7 @@ class SkeletonBinary(private val atlas: SpineAtlas?) {
 
         repeat(input.varint()) {
             val index = input.varint()
-            val frameCount = input.varint()
+            val frameCount = input.count(5)
             val t = IkConstraintTimeline(frameCount, index)
             for (f in 0 until frameCount) {
                 t.setFrame(f, input.float(), input.float(), input.float(), input.byte(), input.boolean(), input.boolean())
@@ -371,7 +374,7 @@ class SkeletonBinary(private val atlas: SpineAtlas?) {
 
         repeat(input.varint()) {
             val index = input.varint()
-            val frameCount = input.varint()
+            val frameCount = input.count(5)
             val t = TransformConstraintTimeline(frameCount, index)
             for (f in 0 until frameCount) {
                 t.setFrame(f, input.float(), input.float(), input.float(), input.float(), input.float())
@@ -384,7 +387,7 @@ class SkeletonBinary(private val atlas: SpineAtlas?) {
             val index = input.varint()
             repeat(input.varint()) {
                 val type = input.byte()
-                val frameCount = input.varint()
+                val frameCount = input.count(5)
                 val kind = when (type) {
                     0 -> PathConstraintTimeline.Kind.POSITION
                     1 -> PathConstraintTimeline.Kind.SPACING
@@ -408,7 +411,7 @@ class SkeletonBinary(private val atlas: SpineAtlas?) {
                 repeat(input.varint()) {
                     val attachmentName = input.stringRef().orEmpty()
                     val attachment = skin.get(slotIndex, attachmentName) as? VertexAttachment
-                    val frameCount = input.varint()
+                    val frameCount = input.count(5)
                     val weighted = attachment?.bones != null
                     val setup = attachment?.vertices ?: FloatArray(0)
                     val deformLength = if (weighted) setup.size / 3 * 2 else setup.size
@@ -441,7 +444,7 @@ class SkeletonBinary(private val atlas: SpineAtlas?) {
             }
         }
 
-        val drawOrderCount = input.varint()
+        val drawOrderCount = input.count(5)
         if (drawOrderCount > 0) {
             val t = DrawOrderTimeline(drawOrderCount)
             val slotCount = data.slots.size
@@ -464,7 +467,7 @@ class SkeletonBinary(private val atlas: SpineAtlas?) {
             timelines += t
         }
 
-        val eventCount = input.varint()
+        val eventCount = input.count(10)
         if (eventCount > 0) {
             val t = EventTimeline(eventCount)
             for (i in 0 until eventCount) {
@@ -493,7 +496,7 @@ class SkeletonBinary(private val atlas: SpineAtlas?) {
     /** Names of events that have an audio path, whose keys carry two more values. */
     private val eventAudio = HashSet<String>()
 
-    private inner class Input(private val bytes: ByteArray) {
+    internal class Input(private val bytes: ByteArray) {
         var pos = 0
         val strings = ArrayList<String>()
 
@@ -540,6 +543,10 @@ class SkeletonBinary(private val atlas: SpineAtlas?) {
             return if (optimizePositive) result else (result ushr 1) xor -(result and 1)
         }
 
+        fun count(unit: Int): Int = varint().also {
+            check(it in 0..(bytes.size - pos) / unit) { "Invalid count in Spine skeleton" }
+        }
+
         fun string(): String? {
             var count = varint()
             when (count) {
@@ -547,7 +554,7 @@ class SkeletonBinary(private val atlas: SpineAtlas?) {
                 1 -> return ""
             }
             count--
-            if (pos + count > bytes.size) throw IllegalStateException("Unexpected end of skeleton")
+            if (count !in 0..bytes.size - pos) throw IllegalStateException("Unexpected end of skeleton")
             val s = String(bytes, pos, count, Charsets.UTF_8)
             pos += count
             return s

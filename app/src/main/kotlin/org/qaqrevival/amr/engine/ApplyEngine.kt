@@ -21,6 +21,7 @@ import org.qaqrevival.amr.game.InstalledGame
 import org.qaqrevival.amr.game.OriginalSource
 import org.qaqrevival.amr.library.LibraryMod
 import org.qaqrevival.amr.library.COMPARISON_VERSION
+import org.qaqrevival.amr.library.ContentTypes
 import org.qaqrevival.amr.library.ModFile
 import org.qaqrevival.amr.library.ModLibrary
 import org.qaqrevival.amr.privileged.GameFs
@@ -155,7 +156,8 @@ class ApplyEngine(
 
         fun matches(key: String, record: AppliedBundle, layers: List<LibraryMod>, hd: Boolean, excluded: Set<String>) =
             (layers.isNotEmpty() || hd) && key !in force && record.layers == layers.map { it.layerKey } &&
-                record.matchesQuality(hd, excluded) && layers.none { needsComparison(it.file, session.index.versionId) }
+                record.matchesSpineVersion() && record.matchesQuality(hd, excluded) &&
+                layers.none { needsComparison(it.file, session.index.versionId) }
 
         fun keepUnchanged(key: String, record: AppliedBundle) {
             listChanges[key] = record.outputMd5 to record.outputSize
@@ -314,6 +316,7 @@ class ApplyEngine(
                         enhancementVersion = if (enhance) 2 else 0,
                         excludedParts = excluded,
                         revision = info.revision,
+                        gameSpineVersion = true,
                     )
                     if (built.enhanced > 0) managed += key
                     listChanges[info.logical.lowercase()] = outMd5 to output.size.toLong()
@@ -354,6 +357,9 @@ class ApplyEngine(
         }
         SyncReport(written, restored, unchanged, skipped, errors, selected, rejected)
     }
+
+    private fun AppliedBundle.matchesSpineVersion() =
+        gameSpineVersion || layers.isEmpty() || ContentTypes.classify(logical) != ContentTypes.DYNAMIC
 
     private fun AppliedBundle.matchesQuality(enabled: Boolean, excluded: Set<String>) =
         if (enabled) enhancementVersion >= 2 && excludedParts == excluded else enhancedPages == 0
@@ -398,7 +404,7 @@ class ApplyEngine(
             val wantsHd = mod.file.kind == FileKind.BUNDLE && ArtworkQuality.supportsMod(logical) && policy.permits(logical)
             session.index.resolve(logical) != null &&
                 (record == null || record.logical in overwrittenKeys || mod.layerKey !in record.layers ||
-                    !record.matchesQuality(wantsHd, policy.excluded(logical)))
+                    !record.matchesSpineVersion() || !record.matchesQuality(wantsHd, policy.excluded(logical)))
         }.map { it.id }
         val absent = chosen.filter { mod -> mod.file.logical?.let { session.index.resolve(it) == null } == true }.map { it.id }
         UpdateReport(

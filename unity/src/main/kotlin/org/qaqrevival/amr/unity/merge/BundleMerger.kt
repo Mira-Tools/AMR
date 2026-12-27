@@ -31,6 +31,7 @@ import org.qaqrevival.amr.unity.serialized.list
 import org.qaqrevival.amr.unity.serialized.long
 import org.qaqrevival.amr.unity.serialized.map
 import org.qaqrevival.amr.unity.serialized.string
+import org.qaqrevival.amr.unity.spine.SkeletonVersion
 import java.io.File
 import java.security.MessageDigest
 
@@ -249,6 +250,7 @@ object BundleMerger {
         for (target in targets.values) target.convertDesktopBlocks(codec, budget)
         val changedTargets = targets.values.filter { it.changed }
         if (changedTargets.isEmpty()) return MergeResult(null, reports, conflicts)
+        for (target in changedTargets) target.matchSkeletonVersions()
 
         // Serialization releases the object table, so collect the small summary before writing.
         val types = changedTargets.asSequence().flatMap { target ->
@@ -582,6 +584,21 @@ object BundleMerger {
         val overrides = HashMap<Long, Override>()
         var changed = false
         private var cut = false
+
+        /** Resolve only winning replacements against the pristine object, never a previous layer. */
+        fun matchSkeletonVersions() {
+            for (obj in sf.objects) {
+                if (obj.classId != ClassId.TEXT_ASSET || obj.pathId !in touched) continue
+                val base = original.objectByPathId(obj.pathId)?.takeIf { it.classId == ClassId.TEXT_ASSET } ?: continue
+                val sourceTree = original.typeOf(base)?.typeTree ?: continue
+                val tree = sf.typeOf(obj)?.typeTree ?: continue
+                val pristine = TypeTreeValues.read(sourceTree, base, original.bigEndian, "m_Script")["m_Script"] as? ByteRegion ?: continue
+                val value = TypeTreeValues.read(tree, obj, sf.bigEndian, "m_Script")
+                val script = value["m_Script"] as? ByteRegion ?: continue
+                value["m_Script"] = SkeletonVersion.forGame(script, pristine) ?: continue
+                obj.data = TypeTreeValues.write(tree, value, sf.bigEndian, obj.dataSize)
+            }
+        }
 
         fun serialize(verifyOriginal: Boolean = false): List<ByteRegion> {
             val bytes = sf.segments()
