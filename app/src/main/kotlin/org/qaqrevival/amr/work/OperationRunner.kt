@@ -306,11 +306,12 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
                     for (mod in mods) if (mod.info.file.kind == org.qaqrevival.amr.library.FileKind.BUNDLE)
                         mod.info.file.logical?.lowercase()?.let(keys::add)
                     if (choice == null || enabled && choice.operators.isNotEmpty()) {
-                        for (info in session.index.all) {
+                        val candidates = session.index.logicalPaths.asSequence().filter { path ->
+                            ArtworkQuality.supports(path) && policy.permits(path) && (choice == null || choice.matches(path))
+                        }.mapNotNull(session.index::resolve)
+                        for (batch in candidates.chunked(128)) {
                             if (stopHd) break
-                            val path = info.logical.lowercase()
-                            if (ArtworkQuality.supports(path) && policy.permits(path) &&
-                                (choice == null || choice.matches(path)) && session.originals.has(info)) keys += path
+                            for (info in session.originals.available(batch)) keys += info.logical.lowercase()
                         }
                     }
                     if (enabled) choice?.logical?.lowercase()?.let(keys::add)

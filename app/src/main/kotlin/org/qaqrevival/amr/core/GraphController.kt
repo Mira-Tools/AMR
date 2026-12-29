@@ -29,6 +29,7 @@ import org.qaqrevival.amr.catalog.ResourceCatalog
 import org.qaqrevival.amr.catalog.Skin
 import org.qaqrevival.amr.engine.AppliedState
 import org.qaqrevival.amr.engine.UpdateReport
+import org.qaqrevival.amr.game.GameIndex
 import org.qaqrevival.amr.game.GameServer
 import org.qaqrevival.amr.game.GameStatus
 import org.qaqrevival.amr.library.ImportItem
@@ -60,6 +61,7 @@ import org.qaqrevival.amr.library.FileKind
 import org.qaqrevival.amr.viewer.PartStill
 import org.qaqrevival.amr.viewer.ViewerFile
 import org.qaqrevival.amr.viewer.EffectReader
+import org.qaqrevival.amr.viewer.OperatorFiles
 import org.qaqrevival.amr.unity.assets.BundleContents
 import org.qaqrevival.amr.unity.bundle.BundleFile
 import org.qaqrevival.amr.viewer.ViewerMedia
@@ -345,78 +347,88 @@ class GraphController(private val graph: AppGraph) : AmrController {
         }
     }
 
-    private suspend fun gameInfos(session: org.qaqrevival.amr.engine.GameSession, operatorId: String): List<Pair<String, org.qaqrevival.amr.game.AbInfo>> {
-        val ids = graph.catalog.operator(operatorId)?.resourceIds ?: setOf(operatorId)
-        val portraits = graph.catalog.resources.portraitOwners
-        return withContext(Dispatchers.IO) {
-            val paths = org.qaqrevival.amr.viewer.operatorPaths(session.index.logicalPaths, operatorId, ids, portraits)
-            paths.mapNotNull { logical ->
-                // Downloaded voice languages can change without a new game manifest.
-                session.index.resolve(logical)?.takeIf { session.originals.has(it) }?.let { logical to it }
+    // Scope all derived lists to the actual resource listing. A download can
+    // replace it without changing versionId, even while an older read is in flight.
+    private class GameViews(val index: GameIndex) {
+        val subjects by lazy { index.logicalPaths.groupBy(ContentTypes::classify) }
+        val fallback = java.util.concurrent.ConcurrentHashMap<String, List<PartRef>>()
+        val operatorFileLock = kotlinx.coroutines.sync.Mutex()
+        var operatorFiles: OperatorFiles? = null
+        val storyLock = kotlinx.coroutines.sync.Mutex()
+        @Volatile var stories: Stories? = null
+        val rosterLock = kotlinx.coroutines.sync.Mutex()
+        @Volatile var roster: Roster? = null
+    }
+
+    @Volatile private var currentViews: GameViews? = null
+
+    private fun views(session: GameSession): GameViews {
+        currentViews?.takeIf { it.index === session.index }?.let { return it }
+        return synchronized(this) {
+            currentViews?.takeIf { it.index === session.index } ?: GameViews(session.index).also {
+                if (graph.games.sessions.value?.index === session.index) currentViews = it
             }
         }
     }
 
-    private val gamePartLists = java.util.concurrent.ConcurrentHashMap<String, List<PartRef>>()
-    // A new resource version replaces the previous inventory. Tabs share
-    // the classification of each file and never retain obsolete versions.
-    private val subjectLock = kotlinx.coroutines.sync.Mutex()
-    private var subjectVersion = ""
-    private var gameSubjectLists: Map<String, List<String>> = emptyMap()
+    private suspend fun gameInfos(session: GameSession, operatorId: String): List<Pair<String, org.qaqrevival.amr.game.AbInfo>> {
+        val ids = graph.catalog.operator(operatorId)?.resourceIds ?: setOf(operatorId)
+        val portraits = graph.catalog.resources.portraitOwners
+        return withContext(Dispatchers.IO) {
+            val view = views(session)
+            val files = view.operatorFileLock.withLock {
+                view.operatorFiles?.takeIf { it.portraitOwners === portraits }
+                    ?: OperatorFiles(session.index.logicalPaths, portraits).also { view.operatorFiles = it }
+            }
+            // Downloaded voice languages can change without a new game manifest.
+            val infos = files.forOperator(operatorId, ids).mapNotNull(session.index::resolve)
+            session.originals.available(infos).map { it.logical.lowercase() to it }
+        }
+    }
 
     override suspend fun gameSubjects(types: Set<String>): List<String> {
         if (types.isEmpty()) return emptyList()
         // Never asks for access: the list shows the files mods were made for until the game can be read.
         val session = graph.games.sessions.value ?: runCatching { graph.games.session(askPermission = false) }.getOrNull() ?: return emptyList()
-        val version = "${session.server.packageName}|${session.index.versionId}|${session.index.manifestName}"
         return withContext(Dispatchers.Default) {
-            subjectLock.withLock {
-                if (subjectVersion != version) {
-                    gameSubjectLists = session.index.all.asSequence().map { it.logical.lowercase() }
-                        .filter { it.endsWith(".ab") }.distinct().groupBy(ContentTypes::classify)
-                    subjectVersion = version
-                }
-                types.flatMap { gameSubjectLists[it].orEmpty() }
-            }
+            val subjects = views(session).subjects
+            types.flatMap { subjects[it].orEmpty() }
         }
     }
 
     // A device catalogue can replace the bundled one without a game update.
-    private class Stories(val key: String, val catalog: ResourceCatalog, val parts: Map<String, List<PartRef>>)
-    @Volatile private var stories: Stories? = null
-    private val storyLock = kotlinx.coroutines.sync.Mutex()
-
-    private fun readyStories(session: GameSession) = stories?.takeIf {
-        it.key == partKey(session, "") && it.catalog === resources
-    }
+    private class Stories(val catalog: ResourceCatalog, val parts: Map<String, List<PartRef>>)
 
     private suspend fun storyParts(session: GameSession, id: String): List<PartRef> = withContext(Dispatchers.Default) {
-        storyLock.withLock {
-            readyStories(session)?.let { return@withLock it.parts[id].orEmpty() }
-            val manifest = graph.games.manifest(session) ?: return@withLock emptyList()
+        val view = views(session)
+        view.storyLock.withLock {
+            view.stories?.takeIf { it.catalog === resources }?.let { return@withLock it.parts[id].orEmpty() }
+            val keys = graph.deviceCatalog.parts(session) ?: return@withLock emptyList()
             val catalog = resources
-            val parts = storyInventory(catalog, session.index.logicalPaths, manifest)
-            stories = Stories(partKey(session, ""), catalog, parts)
+            val parts = storyInventory(catalog, session.index.logicalPaths, keys)
+            view.stories = Stories(catalog, parts)
             parts[id].orEmpty()
         }
     }
 
-    private data class Roster(val key: String, val operators: List<Operator>, val parts: Map<String, List<PartRef>>)
-    @Volatile private var roster: Roster? = null
-    private val rosterLock = kotlinx.coroutines.sync.Mutex()
+    private class Roster(
+        val operators: List<Operator>, val portraits: Map<String, String>, val parts: Map<String, List<PartRef>>,
+    )
 
-    private fun readyRoster(session: GameSession): Roster? = roster?.takeIf {
-        it.key == partKey(session, "") && it.operators === operators.value
+    private fun GameViews.readyRoster(): Roster? = roster?.takeIf {
+        it.operators === operators.value && it.portraits === resources.portraitOwners
     }
 
     private suspend fun inventory(session: GameSession): Roster? = withContext(Dispatchers.Default) {
-        rosterLock.withLock {
-            readyRoster(session)?.let { return@withLock it }
+        val view = views(session)
+        view.rosterLock.withLock {
+            view.readyRoster()?.let { return@withLock it }
             val list = operators.value
             if (list.isEmpty()) return@withLock null
-            val manifest = graph.games.manifest(session) ?: return@withLock null
-            val parts = operatorInventory(list, graph.catalog.resources.portraitOwners, session.index.logicalPaths, manifest)
-            Roster(partKey(session, ""), list, parts).also { roster = it }
+            val keys = graph.deviceCatalog.parts(session) ?: return@withLock null
+            val portraits = resources.portraitOwners
+            val parts = operatorInventory(list, portraits, session.index.logicalPaths, keys)
+            Roster(list, portraits, parts).also { view.roster = it }
         }
     }
 
@@ -429,20 +441,18 @@ class GraphController(private val graph: AppGraph) : AmrController {
         }
     }
 
-    private fun partKey(session: GameSession, target: String) =
-        "${session.server.packageName}|${session.index.versionId}|${session.index.manifestName}|$target"
-
     override fun cachedGameParts(target: String): List<PartRef>? {
         val session = graph.games.sessions.value ?: return null
         val status = game.value
         if (status.server != session.server || status.versionId != session.index.versionId) return null
+        val view = currentViews?.takeIf { it.index === session.index } ?: return null
         if (target.startsWith(ViewerTarget.STORY)) {
-            return readyStories(session)?.let { it.parts[target.removePrefix(ViewerTarget.STORY)].orEmpty() }
+            return view.stories?.takeIf { it.catalog === resources }?.let { it.parts[target.removePrefix(ViewerTarget.STORY)].orEmpty() }
         }
         if (target.startsWith(ViewerTarget.GAME)) {
-            readyRoster(session)?.parts?.get(target.removePrefix(ViewerTarget.GAME))?.let { return it }
+            view.readyRoster()?.parts?.get(target.removePrefix(ViewerTarget.GAME))?.let { return it }
         }
-        return gamePartLists[partKey(session, target)]
+        return view.fallback[target]
     }
 
     // Rows can appear before the first session is ready. Refresh also when a download
@@ -470,11 +480,11 @@ class GraphController(private val graph: AppGraph) : AmrController {
         if (target.startsWith(ViewerTarget.STORY)) {
             return runCatching { storyParts(session, target.removePrefix(ViewerTarget.STORY)) }.getOrNull().orEmpty()
         }
-        val cacheKey = partKey(session, target)
-        gamePartLists[cacheKey]?.let { return it }
         if (!target.startsWith(ViewerTarget.GAME)) return emptyList()
         val operatorId = target.removePrefix(ViewerTarget.GAME)
         inventory(session)?.parts?.get(operatorId)?.let { return it }
+        val view = views(session)
+        view.fallback[target]?.let { return it }
         return runCatching {
             val splittable = setOf(ContentTypes.ORIGINAL, ContentTypes.SKIN, ContentTypes.DYNAMIC, ContentTypes.STORY)
             val applied = withContext(Dispatchers.IO) { graph.engine.appliedState(session.server) }
@@ -486,7 +496,7 @@ class GraphController(private val graph: AppGraph) : AmrController {
                 keys.orEmpty().map { PartRef(logical, it) }
             }
             // A bundle that could not be read is asked for again next time.
-            if (complete) gamePartLists[cacheKey] = parts
+            if (complete && parts.isNotEmpty()) view.fallback[target] = parts
             parts
         }.getOrDefault(emptyList())
     }

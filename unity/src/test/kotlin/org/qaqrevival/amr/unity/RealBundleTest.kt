@@ -6,6 +6,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
+import org.qaqrevival.amr.unity.assets.AssetBundleInfo
 import org.qaqrevival.amr.unity.assets.BundleInspector
 import org.qaqrevival.amr.unity.assets.ClassId
 import org.qaqrevival.amr.unity.assets.ParsedObject
@@ -16,8 +17,11 @@ import org.qaqrevival.amr.unity.bundle.BundleFile
 import org.qaqrevival.amr.unity.bundle.BundleNode
 import org.qaqrevival.amr.unity.merge.BundleMerger
 import org.qaqrevival.amr.unity.merge.MergeLayer
+import org.qaqrevival.amr.unity.serialized.ObjectInfo
 import org.qaqrevival.amr.unity.serialized.SerializedFile
 import org.qaqrevival.amr.unity.serialized.TypeTreeValues
+import org.qaqrevival.amr.unity.serialized.list
+import org.qaqrevival.amr.unity.serialized.map
 import java.io.File
 
 /** Runs against real Arknights bundles when `-Pamr.bundles=<dir>` is given. */
@@ -71,6 +75,42 @@ class RealBundleTest {
             }
             val summary = BundleInspector.summarize(bundle)
             println("  name=${summary.assetBundleName} chars=${summary.characterIds} textures=${summary.textures.map { "${it.name}:${it.width}x${it.height}/${it.format}" }.take(6)} containers=${summary.containers.take(4)}")
+        }
+    }
+
+    @Test
+    fun aNewScriptJoinsOnlyItsOwningPreloadListWhenThePrefabIsUnchanged() {
+        val file = File(root, "skinpack/char_002_amiya.ab")
+        assumeTrue(root != null && file.isFile)
+        val base = BundleFile.read(file)
+        val mod = BundleFile.read(file)
+        val node = mod.serializedNodes.single()
+        val sf = SerializedFile.read(node.data)
+        val template = sf.objects.first { it.classId == ClassId.TEXT_ASSET }
+        val added = generateSequence(10000L) { it + 1 }.first { sf.objectByPathId(it) == null }
+        sf.objects.add(ObjectInfo(added, template.typeIndex, template.classId, template.data))
+        val original = AssetBundleInfo.read(sf)!!
+        val owner = original.containers.indexOfFirst { it.fileId == 0 && it.preloadSize > 0 }
+        val entry = original.containers[owner]
+        val table = ParsedObject(sf, sf.objects.single { it.classId == ClassId.ASSET_BUNDLE })
+        val preload = table.value.list("m_PreloadTable")!!
+        @Suppress("UNCHECKED_CAST")
+        val container = (table.value.list("m_Container")!![owner] as Map<String, Any?>).map("second")!!
+        container["preloadIndex"] = preload.size.toLong()
+        container["preloadSize"] = entry.preloadSize + 1L
+        preload.addAll(preload.subList(entry.preloadIndex, entry.preloadIndex + entry.preloadSize).toList())
+        preload.add(linkedMapOf("m_FileID" to 0L, "m_PathID" to added))
+        table.info.data = table.encode()
+        node.data = sf.write()
+
+        val output = BundleMerger.merge(base, listOf(MergeLayer("script", mod, setOf(added)))).bytes!!
+        val merged = SerializedFile.read(BundleFile.read(output).serializedNodes.single().data)
+        assertNotNull(merged.objectByPathId(added))
+        val result = AssetBundleInfo.read(merged)!!
+        assertEquals(original.containers.map { it.path }, result.containers.map { it.path })
+        for ((i, current) in result.containers.withIndex()) {
+            val prior = original.preloadOf(original.containers[i])
+            assertEquals(if (i == owner) prior + (0 to added) else prior, result.preloadOf(current))
         }
     }
 

@@ -1,27 +1,53 @@
 package org.qaqrevival.amr.engine
 
 import android.content.Context
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.decodeFromStream
+import kotlinx.serialization.json.encodeToStream
 import org.qaqrevival.amr.core.AppJson
 import org.qaqrevival.amr.core.Hashes
 import org.qaqrevival.amr.core.writeAtomically
 import org.qaqrevival.amr.core.writeTextAtomically
 import org.qaqrevival.amr.game.GameServer
 import java.io.File
+import java.lang.ref.WeakReference
+import java.nio.file.Files
+import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.FileTime
 
 /** Record of what this app wrote into the game, per server. */
+@OptIn(ExperimentalSerializationApi::class)
 class AppliedStore(private val dir: File) {
     constructor(context: Context) : this(File(context.filesDir, "state"))
 
     private fun file(server: GameServer) = File(dir, "applied-${server.packageName}.json")
 
-    fun load(server: GameServer): AppliedState = runCatching {
-        AppJson.decodeFromString(AppliedState.serializer(), file(server).readText())
-    }.getOrElse { AppliedState(server.packageName) }
+    // The controller already holds the latest state. A preview of each part
+    // can consult it without decoding every applied bundle again.
+    private data class Stamp(val server: GameServer, val fileKey: Any, val size: Long, val modified: FileTime)
+    private var cached: Pair<Stamp, WeakReference<AppliedState>>? = null
 
+    private fun stamp(server: GameServer): Stamp? = runCatching {
+        val stat = Files.readAttributes(file(server).toPath(), BasicFileAttributes::class.java)
+        Stamp(server, stat.fileKey() ?: return null, stat.size(), stat.lastModifiedTime())
+    }.getOrNull()
+
+    @Synchronized
+    fun load(server: GameServer): AppliedState {
+        val current = stamp(server)
+        cached?.takeIf { it.first == current }?.second?.get()?.let { return it }
+        val state = runCatching {
+            file(server).inputStream().use { AppJson.decodeFromStream(AppliedState.serializer(), it) }
+        }.getOrElse { return AppliedState(server.packageName) }
+        cached = current?.let { it to WeakReference(state) }
+        return state
+    }
+
+    @Synchronized
     fun save(server: GameServer, state: AppliedState) {
-        dir.mkdirs()
-        file(server).writeTextAtomically(AppJson.encodeToString(AppliedState.serializer(), state))
+        file(server).writeAtomically { AppJson.encodeToStream(AppliedState.serializer(), state, it) }
+        cached = stamp(server)?.let { it to WeakReference(state) }
     }
 }
 

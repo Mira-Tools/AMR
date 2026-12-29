@@ -15,11 +15,37 @@ import org.junit.Test
 import org.qaqrevival.amr.privileged.AccessMode
 import org.qaqrevival.amr.privileged.AccessMode.*
 import org.qaqrevival.amr.privileged.PorterStatus
+import org.qaqrevival.amr.privileged.IPrivilegedService
+import org.qaqrevival.amr.privileged.RemoteFs
 import org.qaqrevival.amr.privileged.ShizukuStatus
 import org.qaqrevival.amr.privileged.accessOrder
 import org.qaqrevival.amr.privileged.collectPorterService
 
 class AccessTest {
+    @Test fun largeStatusChecksKeepOrderAndMissingFilesAcrossBinderCalls() {
+        val batches = mutableListOf<Int>()
+        val service = object : IPrivilegedService.Default() {
+            override fun stat(path: String) = "f\t77\t1000\t2000\t1:2:3:4"
+            override fun statMany(paths: Array<String>): Array<String> {
+                batches += paths.size
+                return paths.map { path ->
+                    val index = path.substringAfterLast('/').toInt()
+                    if (index == 128) "" else "f\t$index\t1000\t2000"
+                }.toTypedArray()
+            }
+        }
+        val paths = List(2048) { "/storage/0/Documents/game/$it" }
+        val fs = RemoteFs(service)
+        assertEquals("1:2:3:4", fs.stat("hot_update_list.json")!!.identity)
+        val result = fs.statMany(paths)
+        assertEquals(List(16) { 128 }, batches)
+        assertEquals(paths.size, result.size)
+        assertNull(result[128])
+        assertEquals(129L, result[129]?.size)
+        assertEquals(paths.last(), result.last()?.path)
+        assertEquals(2000, result.last()?.owner)
+    }
+
     private val never = { error("unneeded probe") }
     private val shizuku = ShizukuStatus(installed = true, running = true, granted = true, version = 13)
     private val absent = ShizukuStatus(false, false, false, 0)

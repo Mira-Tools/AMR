@@ -129,6 +129,26 @@ class EngineFlowTest {
         tmp.deleteRecursively()
     }
 
+    @Test
+    fun replacingAnAppliedFileInvalidatesTheCachedRecordEvenWithTheSameLengthAndTime() {
+        val server = GameServer.OFFICIAL
+        val dir = File(tmp, "state")
+        val store = AppliedStore(dir)
+        val initial = store.load(server).copy(versionId = "one")
+        store.save(server, initial)
+        val file = File(dir, "applied-${server.packageName}.json")
+        val modified = file.lastModified()
+        val size = file.length()
+        assertEquals(initial, store.load(server))
+        AppliedStore(dir).save(server, initial.copy(versionId = "two"))
+        assertEquals(size, file.length())
+        assertTrue(file.setLastModified(modified))
+        assertEquals("two", store.load(server).versionId)
+        assertEquals("", store.load(GameServer.BILIBILI).versionId)
+        assertTrue(file.delete())
+        assertEquals("", store.load(server).versionId)
+    }
+
     /** Same original.ab + mod.ab fixture as LargeMergeTest, with an open preview and real backup files. */
     @Test fun applyWithOpenPreviewStreamsAndRestores() = runBlocking {
         val dir = System.getProperty("amr.large")?.let(::File)
@@ -703,6 +723,7 @@ class EngineFlowTest {
         var fullScans = 0
         val fs = object : GameFs by owned {
             override fun stat(path: String): RemoteEntry? { touched += path; return owned.stat(path) }
+            override fun statMany(paths: List<String>): List<RemoteEntry?> = paths.map(::stat)
             override fun readBytes(path: String): ByteArray { touched += path; return owned.readBytes(path) }
             override fun md5(path: String): String? { touched += path; return owned.md5(path) }
             override fun strangers(root: String, owner: Int, limit: Int): List<RemoteEntry> { fullScans++; return owned.strangers(root, owner, limit) }

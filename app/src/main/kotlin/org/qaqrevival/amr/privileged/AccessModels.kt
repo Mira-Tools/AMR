@@ -62,4 +62,7 @@ data class ShizukuStatus(
 )
 
 /** @param owner uid that owns the file, or -1 when that is not known. */
-data class RemoteEntry(val name: String, val path: String, val isDirectory: Boolean, val size: Long, val modified: Long, val owner: Int = -1)
+data class RemoteEntry(
+    val name: String, val path: String, val isDirectory: Boolean, val size: Long, val modified: Long,
+    val owner: Int = -1, val identity: String? = null,
+)

@@ -29,9 +29,27 @@ class PrivilegedService() : IPrivilegedService.Stub() {
 
     override fun version(): Int = SERVICE_VERSION
 
-    override fun stat(path: String): String? = guard {
-        val file = real(path)
-        if (!file.exists()) null else describe(file)
+    override fun stat(path: String): String? = guard { metadata(real(path)) }
+
+    override fun statMany(paths: Array<String>): Array<String> = guard {
+        Array(paths.size) { metadata(real(paths[it])).orEmpty() }
+    }
+
+    private fun metadata(file: File): String? {
+        val stat = try {
+            Os.lstat(file.absolutePath)
+        } catch (_: android.system.ErrnoException) {
+            return null
+        }
+        // Preserve the single-file API's target size and link ownership.
+        if (OsConstants.S_ISLNK(stat.st_mode)) return if (file.exists()) describe(file) else null
+        val directory = OsConstants.S_ISDIR(stat.st_mode)
+        val modified = stat.st_mtim.tv_sec * 1000L + stat.st_mtim.tv_nsec / 1_000_000L
+        val row = "${if (directory) "d" else "f"}\t${if (directory) 0 else stat.st_size}\t$modified\t${stat.st_uid}"
+        // A hot update can swap a same-sized list within a millisecond.
+        return if (file.extension == "json") {
+            "$row\t${stat.st_dev}:${stat.st_ino}:${stat.st_ctim.tv_sec}:${stat.st_ctim.tv_nsec}"
+        } else row
     }
 
     override fun list(path: String): Array<String> = guard {
@@ -234,7 +252,7 @@ class PrivilegedService() : IPrivilegedService.Stub() {
     }
 
     companion object {
-        const val SERVICE_VERSION = 4
+        const val SERVICE_VERSION = 5
         private val STORAGE = Regex("""^(?:/storage/emulated/(\d+)|/sdcard|/storage/self/primary)(?=/|$)""")
         private val PACKAGE = Regex("""^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$""")
     }

@@ -16,7 +16,6 @@ import org.qaqrevival.amr.engine.GameSession
 import org.qaqrevival.amr.privileged.AccessManager
 import org.qaqrevival.amr.privileged.AccessState
 import org.qaqrevival.amr.privileged.RemoteFs
-import org.qaqrevival.amr.unity.ark.ResourceManifest
 import java.io.IOException
 
 class GameRepository(
@@ -32,9 +31,7 @@ class GameRepository(
     val sessions = _sessions.asStateFlow()
 
     private val indexLock = Mutex()
-    private var cachedIndex: Triple<GameServer, Long, GameIndex>? = null
-    private val manifestLock = Mutex()
-    private var cachedManifest: Pair<String, ResourceManifest>? = null
+    private var cachedIndex: Pair<Long, GameIndex>? = null
 
     fun selectedServer(): GameServer =
         settings.current.server?.let(GameServer::of)
@@ -59,34 +56,16 @@ class GameRepository(
         val paths = GamePaths(server)
         // Startup, the update worker and a first preview can request the same multi-MB lists at once.
         val index = indexLock.withLock {
-            val stat = fs.stat(paths.hotUpdateList)
-                ?: throw IOException(context.getString(R.string.error_no_resource_list))
-            val stored = fs.stat(paths.persistentResList)
-            val stamp = listOf(stat.modified, stat.size, stored?.modified ?: 0L, stored?.size ?: 0L, installed.lastUpdated).fold(0L) { h, v -> h * 31 + v }
-            cachedIndex?.takeIf { it.first == server && it.second == stamp }?.third
-                ?: GameIndex.parse(
-                    fs.readBytes(paths.hotUpdateList).toString(Charsets.UTF_8),
-                    stored?.let { runCatching { fs.readBytes(paths.persistentResList).toString(Charsets.UTF_8) }.getOrNull() },
-                ).also { cachedIndex = Triple(server, stamp, it) }
+            val (hot, stored) = fs.statMany(listOf(paths.hotUpdateList, paths.persistentResList))
+            val files = ListFiles(hot ?: throw IOException(context.getString(R.string.error_no_resource_list)), stored)
+            cachedIndex?.takeIf { it.first == installed.lastUpdated && it.second.files == files }?.second
+                ?: GameIndex.load(fs, files).also { cachedIndex = installed.lastUpdated to it }
         }
         val running = runCatching { fs.isRunning(server.packageName) }.getOrDefault(false)
         _status.update { it.copy(server = server, versionId = index.versionId, bundleCount = index.size, running = running, error = null) }
-        GameSession(server, installed, fs, index).also { _sessions.value = it }
-    }
-
-    /** Only the operator and story inventories use this manifest. Avoid retaining every game asset path. */
-    suspend fun manifest(session: GameSession): ResourceManifest? = withContext(Dispatchers.IO) {
-        val name = session.index.manifestName ?: return@withContext null
-        val key = "${session.server}:${session.index.versionId}:$name"
-        manifestLock.withLock {
-            cachedManifest?.takeIf { it.first == key }?.let { return@withLock it.second }
-            runCatching {
-                ResourceManifest.parse(session.fs.readBytes(session.paths.bundle(name))) { bundle ->
-                    bundle.startsWith("avg/") || bundle.startsWith("chararts/") ||
-                        bundle.startsWith("skinpack/") || bundle.startsWith("arts/dynchars/")
-                }.also { cachedManifest = key to it }
-            }.getOrNull()
-        }
+        val originals = _sessions.value?.takeIf { it.installed == installed }?.originals?.reconnect(fs)
+            ?: OriginalSource(fs, paths, installed.apkPath)
+        GameSession(server, installed, fs, index, paths, originals).also { _sessions.value = it }
     }
 
     /**

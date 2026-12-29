@@ -3,48 +3,75 @@ package org.qaqrevival.amr.viewer
 import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.ImageBitmap
 import kotlinx.coroutines.flow.StateFlow
+import org.qaqrevival.amr.catalog.StoryPortraits
 import org.qaqrevival.amr.library.ContentTypes
 import org.qaqrevival.amr.unity.assets.TextureData
 import org.qaqrevival.amr.unity.audio.AudioDecoder
 import org.qaqrevival.amr.unity.spine.SpineBatch
 
-/** The game index already has normalized, lowercase keys. Restrict the relatively
- * expensive regex matches to possible names, respecting explicit portrait ownership. */
-internal fun operatorPaths(
-    paths: Set<String>, operatorId: String, resourceIds: Set<String>, portraitOwners: Map<String, String>,
-): List<String> {
-    val ids = resourceIds.map { it.lowercase() }
-    val stems = org.qaqrevival.amr.catalog.StoryPortraits.stems(resourceIds)
-    val patterns = gameBundlePatterns(resourceIds)
-    val groups = List(patterns.size) { ArrayList<String>() }
-    for (path in paths) {
-        if (path.startsWith("avg/characters/")) {
-            val owner = portraitOwners[path.substringAfterLast('/').removeSuffix(".ab")]
-            if (owner != null) {
-                if (owner == operatorId) groups[3].add(path)
-                continue
-            }
-            if (stems.none { path.contains(it) }) continue
-        } else if (ids.none { path.contains(it) }) continue
-        val rank = patterns.indexOfFirst { it.matches(path) }
-        if (rank >= 0) groups[rank].add(path)
-    }
-    return groups.flatMap { it.sorted() }
-}
-
 /** Files of all forms of an operator, in the viewer's content order. */
 fun gameBundlePatterns(operatorIds: Set<String>): List<Regex> {
     val id = operatorIds.joinToString("|", "(?:", ")") { Regex.escape(it.lowercase()) }
-    val story = org.qaqrevival.amr.catalog.StoryPortraits.stems(operatorIds).joinToString("|", "(?:", ")") { Regex.escape(it.lowercase().removePrefix("char_")) }
-    return listOf(
-        Regex("chararts/$id\\.ab"),
-        Regex("skinpack/$id\\.ab"),
-        Regex("arts/dynchars/$id(_.*)?\\.ab"),
-        Regex("avg/characters/(?:avg(?:new)?_(?:char_)?|char_)$story(_.*)?\\.ab"),
-        Regex("audio/.*/voice_cn/$id(_.*)?\\.ab"),
-        Regex("audio/.*/voice/$id(_.*)?\\.ab"),
-        Regex("audio/.*/voice[^/]*/$id(_.*)?\\.ab"),
-    )
+    val story = StoryPortraits.stems(operatorIds).joinToString("|", "(?:", ")") { Regex.escape(it) }
+    return bundlePatterns(id, story)
+}
+
+private fun bundlePatterns(id: String, story: String) = listOf(
+    Regex("chararts/$id\\.ab"),
+    Regex("skinpack/$id\\.ab"),
+    Regex("arts/dynchars/$id(_.*)?\\.ab"),
+    Regex("avg/characters/(?:avg(?:new)?_(?:char_)?|char_)$story(_.*)?\\.ab"),
+    Regex("audio/.*/voice_cn/$id(_.*)?\\.ab"),
+    Regex("audio/.*/voice/$id(_.*)?\\.ab"),
+    Regex("audio/.*/voice[^/]*/$id(_.*)?\\.ab"),
+)
+
+/** Only the paths are stable. A voice pack can be installed between two visits to the same operator. */
+internal class OperatorFiles(paths: Set<String>, val portraitOwners: Map<String, String>) {
+    private class Entry(val rank: Int, val path: String)
+    private val byId = HashMap<String, MutableList<Entry>>()
+    private val portraits = HashMap<String, MutableList<Entry>>()
+    private val assigned = HashMap<String, MutableList<Entry>>()
+
+    init {
+        for (path in paths) {
+            if (path.startsWith("avg/characters/")) {
+                val stem = path.substringAfterLast('/').removeSuffix(".ab")
+                val owner = portraitOwners[stem]
+                if (owner != null) assigned.getOrPut(owner) { ArrayList() }.add(Entry(STORY, path))
+                else StoryPortraits.identity(stem)?.let { portraits.getOrPut(it) { ArrayList() }.add(Entry(STORY, path)) }
+                continue
+            }
+            val rank = when {
+                path.startsWith("chararts/") -> 0
+                path.startsWith("skinpack/") -> 1
+                path.startsWith("arts/dynchars/") -> 2
+                path.startsWith("audio/") -> when (path.substringBeforeLast('/').substringAfterLast('/')) {
+                    "voice_cn" -> 4
+                    "voice" -> 5
+                    else -> 6
+                }
+                else -> continue
+            }
+            val id = patterns[rank].matchEntire(path)?.groupValues?.get(1) ?: continue
+            byId.getOrPut(id) { ArrayList() }.add(Entry(rank, path))
+        }
+    }
+
+    fun forOperator(operatorId: String, resourceIds: Set<String>): List<String> {
+        val files = ArrayList<Entry>()
+        for (id in resourceIds) byId[id.lowercase()]?.let(files::addAll)
+        for (stem in StoryPortraits.stems(resourceIds)) portraits[stem]?.let(files::addAll)
+        assigned[operatorId]?.let(files::addAll)
+        files.sortWith(order)
+        return files.map { it.path }
+    }
+
+    private companion object {
+        const val STORY = 3
+        val patterns = bundlePatterns("""(char_\d+_[a-z0-9]+)""", """(\d+_[a-z0-9]+)""")
+        val order = compareBy<Entry>({ it.rank }, { it.path })
+    }
 }
 
 /**

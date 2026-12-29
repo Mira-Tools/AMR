@@ -73,7 +73,8 @@ internal class ModAssociations {
         val internal = file.assetBundleName?.let(index::resolve)
         val current = file.logical?.let(index::resolve)
         // An explicit asset-bundle path wins. A loose filename is a hint only if unambiguous.
-        val match = internal ?: current ?: index.match(file.origin.ifEmpty { file.path }) ?: return file
+        val match = internal ?: current ?: index.match(file.origin.ifEmpty { file.path }, file.logical ?: file.assetBundleName)
+            ?: return file
         if (match.logical.equals(file.logical, true)) return file
         return file.copy(logical = match.logical, contents = listOf(ContentTypes.classify(match.logical)),
             delta = null, deltaVersion = null, replaced = 0, added = 0, identical = 0)

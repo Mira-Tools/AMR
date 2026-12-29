@@ -559,11 +559,12 @@ class ModImporter(
             if (index == null) return named
             index.resolve(named)?.let { return it.logical }
         }
-        if (index != null) index.match(relative)?.let { return it.logical }
-        // Without the game, fall back to the folder layout inside the archive.
+        if (index != null) index.match(relative, summary?.logicalName)?.let { return it.logical }
+        // Keep the bundle's own path when the installed game no longer lists it.
+        summary?.logicalName?.let { return it }
         val segments = LogicalPath.of(relative).split('/')
         val start = segments.indexOfFirst { it.lowercase() in knownRoots }
-        return if (start >= 0 && relative.endsWith(".ab", true)) segments.drop(start).joinToString("/").lowercase() else summary?.logicalName
+        return if (start >= 0 && relative.endsWith(".ab", true)) segments.drop(start).joinToString("/").lowercase() else null
     }
 
     /** Inspect a newly imported or refreshed file without applying it to the game. */

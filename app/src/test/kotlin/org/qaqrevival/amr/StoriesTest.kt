@@ -43,7 +43,7 @@ class StoriesTest {
             album to listOf("avg/imgs/Known.png", "dyn/avg/imgs/known.asset", "avg/imgs/extra.png", "other/skip.png"),
             "avg/images/absent.ab" to listOf("avg/images/known.png"),
         ))
-        val parts = storyInventory(refs, setOf(portrait, album), manifest)
+        val parts = storyInventory(refs, setOf(portrait, album), org.qaqrevival.amr.library.partKeys(manifest))
         val shared = PartRef(portrait, "story:p")
         assertEquals(listOf(shared, PartRef(album, "cg:known")), parts["s1"])
         assertEquals(listOf(shared, PartRef(album, "cg:extra")), parts["s2"])

@@ -13,7 +13,7 @@ interface IPrivilegedService {
     /** Service build, to rebind after an app update. */
     int version() = 2;
 
-    /** "d|f\tsize\tmtimeMillis\townerUid", or null when the path does not exist. */
+    /** "d|f\tsize\tmtimeMillis\townerUid[\tidentity]", or null for a missing path. */
     String stat(String path) = 3;
 
     /** Children as "d|f\tsize\tmtimeMillis\townerUid\tname"; empty when missing. */
@@ -50,4 +50,7 @@ interface IPrivilegedService {
 
     /** Every file under [root] (recursive) that [owner] does not own, as "size\tmtime\townerUid\tpath". */
     String[] strangers(String root, int owner, int limit) = 16;
+
+    /** Ordered stat results. A missing file has an empty row. */
+    String[] statMany(in String[] paths) = 17;
 }

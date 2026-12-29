@@ -29,6 +29,8 @@ data class AppliedBundle(
     val revision: String? = null,
     /** Older dynamic artwork could still carry the Mod editor's version. */
     val gameSpineVersion: Boolean = false,
+    /** Whole-bundle additions were included in their owning containers' preload lists. */
+    val preloadAdditions: Boolean = false,
 )
 
 @Serializable

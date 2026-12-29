@@ -7,13 +7,23 @@ import java.nio.ByteOrder
 /** Arknights bundle naming rules. */
 object LogicalPath {
     /** Since 26-11-22 about half of the bundles carry a 6-hex content tag: `avatar_hub.ac3494.ab`. */
-    private val contentTag = Regex("""\.[0-9a-fA-F]{6}(?=\.ab$)""")
+    fun of(physical: String): String {
+        val path = normalizeSeparators(physical)
+        return if (hasTag(path)) path.removeRange(path.length - 10, path.length - 3) else path
+    }
 
-    fun of(physical: String): String = contentTag.replace(normalizeSeparators(physical), "")
+    fun normalizeSeparators(path: String): String =
+        if ('\\' !in path && !path.startsWith('/')) path else path.replace('\\', '/').trimStart('/')
 
-    fun normalizeSeparators(path: String): String = path.replace('\\', '/').trimStart('/')
-
-    fun hasTag(physical: String): Boolean = contentTag.containsMatchIn(physical)
+    fun hasTag(physical: String): Boolean {
+        val dot = physical.length - 10
+        if (dot < 0 || physical[dot] != '.' || !physical.endsWith(".ab", ignoreCase = true)) return false
+        for (i in dot + 1 until dot + 7) {
+            val c = physical[i]
+            if (c !in '0'..'9' && c !in 'a'..'f' && c !in 'A'..'F') return false
+        }
+        return true
+    }
 
     /** Operator id in a path, e.g. `char_002_amiya`. */
     private val characterId = Regex("""char_\d+_[a-z0-9]+""", RegexOption.IGNORE_CASE)
@@ -61,28 +71,36 @@ class ResourceManifest(
                 if (o == 0) return null
                 val p = table + o + buf.getInt(table + o)
                 val length = buf.getInt(p)
-                if (length < 0 || p + 4 + length > buf.limit()) throw UnityFormatException("Bad manifest string")
+                if (length < 0 || length > buf.limit() - p - 4) throw UnityFormatException("Bad manifest string")
                 return String(bytes, SIGNATURE_SIZE + p + 4, length, Charsets.UTF_8)
             }
-            fun tables(table: Int, slot: Int): Sequence<Int> {
+            // Iterate vector positions as primitive ints. Asset lists commonly
+            // contain over 200,000 entries, most of which are filtered out.
+            fun tables(table: Int, slot: Int): IntProgression {
                 val o = field(table, slot)
-                if (o == 0) return emptySequence()
+                if (o == 0) return IntRange.EMPTY
                 val vector = table + o + buf.getInt(table + o)
                 val count = buf.getInt(vector)
-                if (count < 0 || count > 10_000_000) throw UnityFormatException("Bad manifest vector")
-                return (0 until count).asSequence().map { i ->
-                    val q = vector + 4 + 4 * i
-                    q + buf.getInt(q)
+                val start = vector + 4
+                if (count !in 0..10_000_000 || count > (buf.limit() - start) / 4) {
+                    throw UnityFormatException("Bad manifest vector")
                 }
+                return (start until start + count * 4 step 4)
             }
             fun int(table: Int, slot: Int): Int {
                 val o = field(table, slot)
                 return if (o == 0) 0 else buf.getInt(table + o)
             }
-            val bundleNames = tables(root, 1).map { string(it, 0).orEmpty() }.toList()
-            val selected = bundleNames.map { LogicalPath.of(it).lowercase().takeIf(includeBundle) }
-            val assets = HashMap<String, MutableList<String>>()
-            for (entry in tables(root, 2)) {
+            val bundleNames = ArrayList<String>()
+            val selected = ArrayList<String?>()
+            for (q in tables(root, 1)) {
+                val name = string(q + buf.getInt(q), 0).orEmpty()
+                bundleNames.add(name)
+                selected.add(LogicalPath.of(name).lowercase().takeIf(includeBundle))
+            }
+            val assets = LinkedHashMap<String, MutableList<String>>()
+            for (q in tables(root, 2)) {
+                val entry = q + buf.getInt(q)
                 val index = int(entry, 1)
                 val bundle = selected.getOrNull(index) ?: continue
                 val path = string(entry, 3) ?: continue

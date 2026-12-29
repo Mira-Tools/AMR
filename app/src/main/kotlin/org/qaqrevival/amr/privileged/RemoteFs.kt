@@ -20,6 +20,7 @@ internal fun InputStream.readSized(size: Long): ByteArray {
 /** File operations the engine needs on the game's storage. */
 interface GameFs {
     fun stat(path: String): RemoteEntry?
+    fun statMany(paths: List<String>): List<RemoteEntry?> = paths.map(::stat)
     fun exists(path: String): Boolean = stat(path) != null
     fun readBytes(path: String): ByteArray
     fun writeAtomic(path: String, block: (OutputStream) -> Unit)
@@ -41,6 +42,26 @@ class RemoteFs(private val service: IPrivilegedService) : GameFs {
 
     override fun stat(path: String): RemoteEntry? = call {
         service.stat(path)?.let { parse(it, path.substringAfterLast('/'), path) }
+    }
+
+    override fun statMany(paths: List<String>): List<RemoteEntry?> {
+        if (paths.size <= 1) return paths.map(::stat)
+        val entries = ArrayList<RemoteEntry?>(paths.size)
+        var first = 0
+        while (first < paths.size) {
+            // Limit the number of files and the UTF-16 request size on Binder.
+            var end = first
+            var chars = 0
+            while (end < paths.size && end - first < 128 && chars < 32 * 1024) chars += paths[end++].length
+            val batch = paths.subList(first, end).toTypedArray()
+            val rows = call { service.statMany(batch) }
+            if (rows.size != batch.size) throw IOException("Incomplete file status response")
+            for ((i, path) in batch.withIndex()) {
+                entries.add(if (rows[i].isEmpty()) null else parse(rows[i], path.substringAfterLast('/'), path))
+            }
+            first = end
+        }
+        return entries
     }
 
     fun list(path: String): List<RemoteEntry> = call {
@@ -115,7 +136,8 @@ class RemoteFs(private val service: IPrivilegedService) : GameFs {
     private fun parse(line: String, name: String, path: String): RemoteEntry? {
         val parts = line.split('\t')
         if (parts.size < 3) return null
-        return RemoteEntry(name, path, parts[0] == "d", parts[1].toLongOrNull() ?: 0, parts[2].toLongOrNull() ?: 0, parts.getOrNull(3)?.toIntOrNull() ?: -1)
+        return RemoteEntry(name, path, parts[0] == "d", parts[1].toLongOrNull() ?: 0, parts[2].toLongOrNull() ?: 0,
+            parts.getOrNull(3)?.toIntOrNull() ?: -1, parts.getOrNull(4))
     }
 
     private inline fun <T> call(block: () -> T): T = try {

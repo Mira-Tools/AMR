@@ -73,7 +73,9 @@ class DeviceIndexTest {
         println("packs=${stats.bundles}, scripts=${stats.parsed}, portraits=${catalog.portraits.size}, pictures=${catalog.pictures.size}, titles=${catalog.titles.size}, operators=${ops.size}, skins=${ops.sumOf { it.skins.size }}")
         assertTrue(ops.size > 300)
         val manifest = org.qaqrevival.amr.unity.ark.ResourceManifest.parse(File(dir,"manifest.idx").readBytes())
-        val inventory = org.qaqrevival.amr.library.operatorInventory(ops, catalog.portraitOwners, game.logicalPaths, manifest)
+        val keys = checkNotNull(restored.plan.parts)
+        assertEquals(org.qaqrevival.amr.library.partKeys(manifest), keys)
+        val inventory = org.qaqrevival.amr.library.operatorInventory(ops, catalog.portraitOwners, game.logicalPaths, keys)
         assertTrue(inventory.size > 300)
         for ((id, minimum) in mapOf("char_209_ardign" to 9, "char_130_doberm" to 7, "char_450_necras" to 12)) {
             val entries = inventory.getValue(id)

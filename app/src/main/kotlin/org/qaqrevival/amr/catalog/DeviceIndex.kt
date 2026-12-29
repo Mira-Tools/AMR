@@ -4,6 +4,7 @@ import kotlinx.serialization.Serializable
 import org.qaqrevival.amr.core.Hashes
 import org.qaqrevival.amr.game.AbInfo
 import org.qaqrevival.amr.game.GameIndex
+import org.qaqrevival.amr.library.partKeys
 import org.qaqrevival.amr.unity.ark.ResourceManifest
 import org.qaqrevival.amr.unity.assets.AssetBundleInfo
 import org.qaqrevival.amr.unity.assets.ClassId
@@ -44,6 +45,8 @@ internal data class CatalogPlan(
     val actors: Map<String, List<String>>,
     val members: Map<String, List<String>> = emptyMap(),
     val effects: Map<String, String> = emptyMap(),
+    /** Null in caches written before part keys were saved. */
+    val parts: Map<String, List<String>>? = null,
 ) {
     companion object {
         private val imageDirs = listOf("avg/images/", "avg/imgs/", "avg/bg/", "avg/backgrounds/")
@@ -51,7 +54,8 @@ internal data class CatalogPlan(
 
         fun read(stamp: String, bytes: ByteArray): CatalogPlan {
             val manifest = ResourceManifest.parse(bytes) {
-                it.endsWith(".bin") || it.startsWith("avg/") || it.startsWith("anon/") || it.startsWith("gamedata/") ||
+                it.startsWith("chararts/") || it.startsWith("skinpack/") || it.startsWith("arts/dynchars/") ||
+                    it.endsWith(".bin") || it.startsWith("avg/") || it.startsWith("anon/") || it.startsWith("gamedata/") ||
                     it.startsWith("battle/") || it.startsWith("building/") || it.startsWith("pkgrps/") || it.startsWith("arts/maps/")
             }
             val sources = mutableMapOf<String, List<String>>()
@@ -60,6 +64,7 @@ internal data class CatalogPlan(
             val members = mutableMapOf<String, List<String>>()
             val effects = mutableMapOf<String, String>()
             for ((key, paths) in manifest.assetsByBundle) {
+                if (key.startsWith("chararts/") || key.startsWith("skinpack/") || key.startsWith("arts/dynchars/")) continue
                 val stem = key.substringAfterLast('/').substringBeforeLast('.')
                 val assets = paths.map { it.lowercase() }
                 when {
@@ -80,8 +85,7 @@ internal data class CatalogPlan(
                     }
                 }
             }
-            require(sources.isNotEmpty() && sources.values.any { paths -> paths.any { GameTables.name(it) == "story_review_table" } })
-            return CatalogPlan(stamp, sources, images, actors, members, effects)
+            return CatalogPlan(stamp, sources, images, actors, members, effects, partKeys(manifest))
         }
 
         private fun List<String>.stems() = map { it.substringAfterLast('/').substringBeforeLast('.') }.distinct()
@@ -192,6 +196,11 @@ internal class IndexStats {
  * AB checksums. Some Android bins have short digests, so include both names and size. */
 internal fun AbInfo.catalogStamp() = "$READER:$name:$md5:$size:$stored:$storedMd5"
 
+internal fun GameIndex.manifestInfo(): AbInfo {
+    val name = requireNotNull(manifestName)
+    return dataFiles[name.lowercase()] ?: AbInfo(name, versionId, 0)
+}
+
 /** Raised when the tables are read differently, so an index made by an older reader is made again. */
 private const val READER = 4
 
@@ -204,14 +213,16 @@ internal fun GameIndex.catalogRevision(): String = Hashes.sha256(buildString {
 
 internal object DeviceIndexer {
     fun update(
-        game: GameIndex, previous: DeviceIndex?, stats: IndexStats, read: (AbInfo) -> ByteArray?,
+        game: GameIndex, previous: DeviceIndex?, stats: IndexStats,
+        readPlan: ((AbInfo) -> CatalogPlan)? = null, read: (AbInfo) -> ByteArray?,
     ): DeviceIndex {
         val revision = game.catalogRevision()
-        if (previous?.revision == revision) return previous
-        val name = requireNotNull(game.manifestName)
-        val manifest = game.dataFiles[name.lowercase()] ?: AbInfo(name, game.versionId, 0)
+        if (previous?.revision == revision && previous.plan.parts != null) return previous
+        val manifest = game.manifestInfo()
         val stamp = manifest.catalogStamp()
-        val plan = previous?.plan?.takeIf { it.manifest == stamp } ?: CatalogPlan.read(stamp, checkNotNull(read(manifest)))
+        val plan = previous?.plan?.takeIf { it.manifest == stamp && it.parts != null }
+            ?: readPlan?.invoke(manifest) ?: CatalogPlan.read(stamp, checkNotNull(read(manifest)))
+        require(plan.sources.values.any { paths -> paths.any { GameTables.name(it) == "story_review_table" } })
         val oldScripts = previous?.packs?.values.orEmpty().flatMap { it.scripts.entries }.associate { it.toPair() }
         val packs = mutableMapOf<String, CatalogPack>()
         for ((key, paths) in plan.sources) {

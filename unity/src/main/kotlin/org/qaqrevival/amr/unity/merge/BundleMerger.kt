@@ -225,8 +225,9 @@ object BundleMerger {
                     owners.getOrPut(baseNode.path to obj.pathId) { ArrayList() } += layer.id
                     used += obj.pathId
                 }
-                // The game loads what a part's containers list, so an object it does not have is listed with them.
-                val listed = (if (layer.parts == null) masks else selected).filterTo(mutableSetOf()) { it in selected && it !in target.originalIds }
+                // An unchanged prefab may reference a new script or texture. Extend only
+                // its own preload slice, whether the input is a whole bundle or a cut.
+                val listed = if (additions == 0) emptySet() else selected.filterTo(mutableSetOf()) { it !in target.originalIds }
                 if (layer.parts == null || listed.isNotEmpty()) transplant.mergeAssetBundle(changes.changed, warnings, listed)
                 warnings += transplant.warnings
             }

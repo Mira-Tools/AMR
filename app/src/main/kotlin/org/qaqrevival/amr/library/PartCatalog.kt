@@ -16,31 +16,47 @@ import org.qaqrevival.amr.core.writeTextAtomically
 import org.qaqrevival.amr.unity.merge.BundleParts
 import java.io.File
 
+/** Keep the selectable keys, without keeping a second copy of the game's asset paths.
+ * Ownership, story associations and download availability can change independently. */
+internal fun partKeys(manifest: ResourceManifest): Map<String, List<String>> = buildMap {
+    val folders = listOf("/avg/images/", "/avg/imgs/", "/avg/bg/", "/avg/backgrounds/")
+    for ((bundle, paths) in manifest.assetsByBundle) {
+        val keys = when (ContentTypes.classify(bundle)) {
+            ContentTypes.CG -> paths.mapNotNull { asset ->
+                val path = "/" + asset.lowercase()
+                if (folders.none { it in path }) null
+                else "cg:" + path.substringAfterLast('/').substringBeforeLast('.')
+            }.distinct()
+            ContentTypes.STORY, ContentTypes.DYNAMIC -> listOfNotNull(onlyPart(bundle))
+            ContentTypes.ORIGINAL, ContentTypes.SKIN -> BundleParts.prefabKeys(bundle, paths).toList()
+            else -> continue
+        }
+        if (keys.isNotEmpty()) put(bundle, keys)
+    }
+}
+
 /** In manifest order. Share one part across the stories that use it, even
  * when several assets in a bundle refer to the same picture. */
 internal fun storyInventory(
-    catalog: ResourceCatalog, bundles: Set<String>, manifest: ResourceManifest,
+    catalog: ResourceCatalog, bundles: Set<String>, parts: Map<String, List<String>>,
 ): Map<String, List<PartRef>> {
     val result = HashMap<String, MutableSet<PartRef>>()
     fun add(ids: List<String>, ref: PartRef) {
         for (id in ids) result.getOrPut(id) { LinkedHashSet() } += ref
     }
-    val folders = listOf("/avg/images/", "/avg/imgs/", "/avg/bg/", "/avg/backgrounds/")
-    for ((bundle, assets) in manifest.assetsByBundle) {
+    for ((bundle, keys) in parts) {
         if (!bundle.startsWith("avg/") || bundle !in bundles) continue
         val stem = bundle.substringAfterLast('/').removeSuffix(".ab")
         when (ContentTypes.classify(bundle)) {
             ContentTypes.STORY -> add(catalog.portraits[stem].orEmpty(), PartRef(bundle, "story:$stem"))
             ContentTypes.CG -> {
                 var fallback: List<String>? = null
-                for (asset in assets) {
-                    val path = "/" + asset.lowercase()
-                    if (folders.none { it in path }) continue
-                    val picture = path.substringAfterLast('/').substringBeforeLast('.')
+                for (key in keys) {
+                    val picture = key.removePrefix("cg:")
                     val ids = catalog.pictureStories(picture).ifEmpty {
                         fallback ?: catalog.pictureStories(stem).also { fallback = it }
                     }
-                    add(ids, PartRef(bundle, "cg:$picture"))
+                    add(ids, PartRef(bundle, key))
                 }
             }
         }
@@ -51,11 +67,11 @@ internal fun storyInventory(
 /** Build once per resource version. No file probes, unpacking, or per-card scan
  * of the full game index. A form's assets belong to its parent operator. */
 internal fun operatorInventory(
-    operators: List<Operator>, portraits: Map<String, String>, bundles: Set<String>, manifest: ResourceManifest,
+    operators: List<Operator>, portraits: Map<String, String>, bundles: Set<String>, parts: Map<String, List<String>>,
 ): Map<String, List<PartRef>> {
     val byId = indexOperators(operators)
     val result = mutableMapOf<String, MutableList<PartRef>>()
-    for ((logical, paths) in manifest.assetsByBundle) {
+    for ((logical, keys) in parts) {
         if (logical !in bundles) continue
         val owner = when {
             logical.startsWith("avg/characters/") -> {
@@ -66,11 +82,8 @@ internal fun operatorInventory(
                 LogicalPath.characterIds(logical).firstNotNullOfOrNull { byId[it]?.id }
             else -> null
         } ?: continue
-        val keys = onlyPart(logical)?.let { setOf(it) } ?: BundleParts.prefabKeys(logical, paths)
-        if (keys.isNotEmpty()) {
-            val slots = result.getOrPut(owner) { arrayListOf() }
-            for (key in keys) slots += PartRef(logical, key)
-        }
+        val slots = result.getOrPut(owner) { arrayListOf() }
+        for (key in keys) slots += PartRef(logical, key)
     }
     return result
 }

@@ -43,9 +43,8 @@ class GameSession(
     val fs: GameFs,
     val index: GameIndex,
     val paths: GamePaths = GamePaths(server),
-) {
-    val originals = OriginalSource(fs, paths, installed?.apkPath)
-}
+    val originals: OriginalSource = OriginalSource(fs, paths, installed?.apkPath),
+)
 
 fun interface Progress {
     fun update(step: String, done: Int, total: Int)
@@ -156,7 +155,7 @@ class ApplyEngine(
 
         fun matches(key: String, record: AppliedBundle, layers: List<LibraryMod>, hd: Boolean, excluded: Set<String>) =
             (layers.isNotEmpty() || hd) && key !in force && record.layers == layers.map { it.layerKey } &&
-                record.matchesSpineVersion() && record.matchesQuality(hd, excluded) &&
+                record.matchesSpineVersion() && layers.all { record.matchesPreloads(it) } && record.matchesQuality(hd, excluded) &&
                 layers.none { needsComparison(it.file, session.index.versionId) }
 
         fun keepUnchanged(key: String, record: AppliedBundle) {
@@ -166,19 +165,23 @@ class ApplyEngine(
 
         // Inspect every managed file, but only count actual repair candidates.
         // Keep correct entries in the checklist, including HD-only originals.
-        val keys = if (!repair) candidates else candidates.filterNot { key ->
-            coroutineContext.ensureActive()
-            val record = records[key] ?: return@filterNot false
-            val info = session.index.resolve(key) ?: return@filterNot false
-            val layers = desired[key].orEmpty()
-            val hd = wantsEnhancement(key, layers)
-            if (!matches(key, record, layers, hd, if (hd) policy.excluded(key) else emptySet())) return@filterNot false
-            // A failed probe is handled by the per-file error path below.
-            val intact = try {
-                isIntact(fs, session.paths.bundle(info.stored), info, record)
-            } catch (_: IOException) { false }
-            if (intact) keepUnchanged(key, record)
-            intact
+        val keys = if (!repair) candidates else buildList {
+            for (batch in candidates.asSequence().chunked(128)) {
+                coroutineContext.ensureActive()
+                val probes = batch.mapNotNull { key ->
+                    val record = records[key] ?: return@mapNotNull null
+                    val layers = desired[key].orEmpty()
+                    val hd = wantsEnhancement(key, layers)
+                    if (!matches(key, record, layers, hd, if (hd) policy.excluded(key) else emptySet())) return@mapNotNull null
+                    probe(session, key, record)
+                }
+                // A failed probe is retried on the normal per-file path. Never
+                // use a batched observation to decide what to overwrite.
+                val intact = try { intactKeys(fs, probes) } catch (_: IOException) { emptySet() }
+                for (key in batch) {
+                    if (key in intact) keepUnchanged(key, records.getValue(key)) else add(key)
+                }
+            }
         }
         try {
             for ((i, key) in keys.withIndex()) {
@@ -321,6 +324,7 @@ class ApplyEngine(
                         excludedParts = excluded,
                         revision = info.revision,
                         gameSpineVersion = true,
+                        preloadAdditions = true,
                     )
                     if (built.enhanced > 0) managed += key
                     listChanges[info.logical.lowercase()] = outMd5 to output.size.toLong()
@@ -344,7 +348,7 @@ class ApplyEngine(
             // Whatever stops the run, what it wrote goes on record: a replaced file without a record
             // would be taken for the game's own the next time, and backed up as the original.
             progress.update(texts.get(R.string.sync_step_check_lists), keys.size, keys.size)
-            runCatching { CheckLists.patch(fs, session.paths, listChanges) }
+            runCatching { CheckLists.patch(fs, session.paths, listChanges, session.index) }
                 .onFailure { errors += texts.get(R.string.sync_item_detail, texts.get(R.string.sync_check_lists), it.message ?: ""); log.error(texts.get(R.string.sync_check_lists_failed), it) }
             applied.save(
                 server,
@@ -364,6 +368,10 @@ class ApplyEngine(
 
     private fun AppliedBundle.matchesSpineVersion() =
         gameSpineVersion || layers.isEmpty() || ContentTypes.classify(logical) != ContentTypes.DYNAMIC
+
+    private fun AppliedBundle.matchesPreloads(mod: LibraryMod) = preloadAdditions || mod.info.cut ||
+        mod.file.kind != FileKind.BUNDLE || mod.file.textureOnly || mod.file.added == 0 ||
+        mod.file.platform == 5 || mod.file.platform == 19
 
     private fun AppliedBundle.matchesQuality(enabled: Boolean, excluded: Set<String>) =
         if (enabled) enhancementVersion >= 2 && excludedParts == excluded else enhancedPages == 0
@@ -385,19 +393,22 @@ class ApplyEngine(
         val selectionChanges = ArrayList<String>()
         val total = state.bundles.size
         var done = 0
-        for ((key, record) in state.bundles) {
+        for (batch in state.bundles.entries.asSequence().chunked(128)) {
             coroutineContext.ensureActive()
-            val info = session.index.resolve(key)
-            // A removed layer matters even if every remaining version is present.
-            val wanted = desired[key].orEmpty().map { it.layerKey }
-            if (info != null && record.layers != wanted && record.layers.isNotEmpty()) selectionChanges += key
-            if (selected != null && key !in selected) continue
-            if (progress != null && done++ % 16 == 0) progress.update(record.logical, done - 1, total)
-            if (info == null) {
-                missing += record.logical
-                continue
+            val probes = ArrayList<Probe>()
+            for ((key, record) in batch) {
+                val info = session.index.resolve(key)
+                // A removed layer matters even if every remaining version is present.
+                if (info != null && record.layers.isNotEmpty() && record.layers != desired[key].orEmpty().map { it.layerKey }) {
+                    selectionChanges += key
+                }
+                if (selected != null && key !in selected) continue
+                if (progress != null && done++ % 16 == 0) progress.update(record.logical, done - 1, total)
+                if (info == null) missing += record.logical
+                else probes += Probe(key, record, info, session.paths.bundle(info.stored))
             }
-            if (!isIntact(session.fs, session.paths.bundle(info.stored), info, record)) overwritten += record.logical
+            val intact = intactKeys(session.fs, probes)
+            for (probe in probes) if (probe.key !in intact) overwritten += probe.record.logical
         }
         if (total > 0) progress?.update(state.bundles.values.last().logical, total, total)
         val overwrittenKeys = overwritten.toHashSet()
@@ -408,7 +419,7 @@ class ApplyEngine(
             val wantsHd = mod.file.kind == FileKind.BUNDLE && ArtworkQuality.supportsMod(logical) && policy.permits(logical)
             session.index.resolve(logical) != null &&
                 (record == null || record.logical in overwrittenKeys || mod.layerKey !in record.layers ||
-                    !record.matchesSpineVersion() || !record.matchesQuality(wantsHd, policy.excluded(logical)))
+                    !record.matchesSpineVersion() || !record.matchesPreloads(mod) || !record.matchesQuality(wantsHd, policy.excluded(logical)))
         }.map { it.id }
         val absent = chosen.filter { mod -> mod.file.logical?.let { session.index.resolve(it) == null } == true }.map { it.id }
         UpdateReport(
@@ -522,9 +533,31 @@ class ApplyEngine(
         return info.md5.isEmpty() || info.lists(outputMd5) || info.lists(originalMd5)
     }
 
+    private class Probe(val key: String, val record: AppliedBundle, val info: AbInfo, val path: String)
+
+    private fun probe(session: GameSession, key: String, record: AppliedBundle): Probe? =
+        session.index.resolve(key)?.let { Probe(key, record, it, session.paths.bundle(it.stored)) }
+
+    private fun AppliedBundle.canProbe(info: AbInfo) = physical == info.stored && !info.pendingDownload && sameRevision(info)
+
+    private fun intactKeys(fs: GameFs, probes: List<Probe>): Set<String> {
+        val current = probes.filter { it.record.canProbe(it.info) }
+        if (current.isEmpty()) return emptySet()
+        val stats = fs.statMany(current.map { it.path })
+        return buildSet {
+            for ((i, file) in current.withIndex()) {
+                val stat = stats[i] ?: continue
+                if (matchesOutput(fs, file.path, file.info, file.record, stat)) add(file.key)
+            }
+        }
+    }
+
     private fun isIntact(fs: GameFs, path: String, info: AbInfo, record: AppliedBundle): Boolean {
-        if (record.physical != info.stored || info.pendingDownload || !record.sameRevision(info)) return false
-        val stat = fs.stat(path) ?: return false
+        if (!record.canProbe(info)) return false
+        return matchesOutput(fs, path, info, record, fs.stat(path) ?: return false)
+    }
+
+    private fun matchesOutput(fs: GameFs, path: String, info: AbInfo, record: AppliedBundle, stat: RemoteEntry): Boolean {
         if (stat.size != record.outputSize) return false
         if (record.outputModified != 0L && stat.modified == record.outputModified && info.md5.equals(record.outputMd5, true)) return true
         return fs.md5(path) == record.outputMd5
@@ -553,9 +586,9 @@ class ApplyEngine(
     private fun strangers(session: GameSession, gameUid: Int, targets: Set<String>? = null): Map<String, RemoteEntry> {
         val root = session.paths.bundles
         val found = HashMap<String, RemoteEntry>()
-        val candidates = if (targets == null) session.fs.strangers(root, gameUid) else targets.mapNotNull { key ->
-            session.index.resolve(key)?.let { session.fs.stat(session.paths.bundle(it.stored)) }
-                ?.takeIf { it.owner >= 0 && it.owner != gameUid }
+        val candidates = if (targets == null) session.fs.strangers(root, gameUid) else {
+            val paths = targets.mapNotNull { key -> session.index.resolve(key)?.let { session.paths.bundle(it.stored) } }
+            session.fs.statMany(paths).filterNotNull().filter { it.owner >= 0 && it.owner != gameUid }
         }
         for (entry in candidates) {
             if (entry.name.startsWith(".") && (entry.name.endsWith(".amr-tmp") || entry.name.endsWith(".amr-copy"))) {
