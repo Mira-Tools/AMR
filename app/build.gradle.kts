@@ -107,6 +107,8 @@ android {
     }
 
     packaging {
+        // Compress the DEX in the standalone APK. Keep native code directly mappable.
+        dex.useLegacyPackaging = true
         resources {
             excludes += setOf(
                 "/META-INF/{AL2.0,LGPL2.1}",
@@ -115,6 +117,9 @@ android {
                 "/META-INF/DEPENDENCIES",
                 "/META-INF/LICENSE*",
                 "/META-INF/NOTICE*",
+                // Commons Compress brings in Codec. R8 removes its phonetic
+                // encoders, but their language tables are Java resources.
+                "/org/apache/commons/codec/language/**",
                 "DebugProbesKt.bin",
                 "kotlin-tooling-metadata.json",
             )
