@@ -31,6 +31,23 @@ class OperatorResourcesTest {
     }
 
     @Test
+    fun indexedAliasesAgreeWithTheViewerAndDoNotMatchSimilarNumbers() {
+        val paths = setOf(
+            "avg/characters/avgnew_char_1013_spchen_1.ab", "avg/characters/char_1013_chen2_2.ab",
+            "avg/characters/avg_1013_spchen9_2.ab", "avg/characters/avg_1011_wizard_1.ab",
+            "avg/characters/avg_1011_purgatory_1.ab", "chararts/char_1013_chen2.ab",
+            "audio/voice_cn/pack/voice_jp/char_1013_chen2.ab", "audio/pack/voice_cn/char_1013_chen2.ab",
+        )
+        val index = OperatorFiles(paths, emptyMap())
+        for (id in listOf("char_1013_chen2", "char_1011_lava2", "char_1011_wizard")) {
+            val patterns = gameBundlePatterns(setOf(id))
+            val expected = paths.filter { path -> patterns.any { it.matches(path) } }
+                .sortedWith(compareBy({ path -> patterns.indexOfFirst { it.matches(path) } }, { it }))
+            assertEquals(expected, index.forOperator(id, setOf(id)))
+        }
+    }
+
+    @Test
     fun amiyasFormsUseOneOwnerAndAllTheirGameFiles() {
         val operators = AppJson.parseToJsonElement(File("src/main/assets/catalog/operators.json").readText())
             .jsonObject.getValue("operators").jsonArray.map { AppJson.decodeFromJsonElement<Operator>(it) }

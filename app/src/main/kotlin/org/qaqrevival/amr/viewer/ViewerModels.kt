@@ -13,18 +13,16 @@ import org.qaqrevival.amr.unity.spine.SpineBatch
 fun gameBundlePatterns(operatorIds: Set<String>): List<Regex> {
     val id = operatorIds.joinToString("|", "(?:", ")") { Regex.escape(it.lowercase()) }
     val story = StoryPortraits.stems(operatorIds).joinToString("|", "(?:", ")") { Regex.escape(it) }
-    return bundlePatterns(id, story)
+    return listOf(
+        Regex("chararts/$id\\.ab"),
+        Regex("skinpack/$id\\.ab"),
+        Regex("arts/dynchars/$id(_.*)?\\.ab"),
+        Regex("avg/characters/(?:avg(?:new)?_(?:char_)?|char_)$story(_.*)?\\.ab"),
+        Regex("audio/.*/voice_cn/$id(_.*)?\\.ab"),
+        Regex("audio/.*/voice/$id(_.*)?\\.ab"),
+        Regex("audio/.*/voice[^/]*/$id(_.*)?\\.ab"),
+    )
 }
-
-private fun bundlePatterns(id: String, story: String) = listOf(
-    Regex("chararts/$id\\.ab"),
-    Regex("skinpack/$id\\.ab"),
-    Regex("arts/dynchars/$id(_.*)?\\.ab"),
-    Regex("avg/characters/(?:avg(?:new)?_(?:char_)?|char_)$story(_.*)?\\.ab"),
-    Regex("audio/.*/voice_cn/$id(_.*)?\\.ab"),
-    Regex("audio/.*/voice/$id(_.*)?\\.ab"),
-    Regex("audio/.*/voice[^/]*/$id(_.*)?\\.ab"),
-)
 
 /** Only the paths are stable. A voice pack can be installed between two visits to the same operator. */
 internal class OperatorFiles(paths: Set<String>, val portraitOwners: Map<String, String>) {
@@ -35,8 +33,10 @@ internal class OperatorFiles(paths: Set<String>, val portraitOwners: Map<String,
 
     init {
         for (path in paths) {
+            val end = path.length - ".ab".length
+            if (!path.endsWith(".ab")) continue
             if (path.startsWith("avg/characters/")) {
-                val stem = path.substringAfterLast('/').removeSuffix(".ab")
+                val stem = path.substring(path.lastIndexOf('/') + 1, end)
                 val owner = portraitOwners[stem]
                 if (owner != null) assigned.getOrPut(owner) { ArrayList() }.add(Entry(STORY, path))
                 else StoryPortraits.identity(stem)?.let { portraits.getOrPut(it) { ArrayList() }.add(Entry(STORY, path)) }
@@ -46,22 +46,47 @@ internal class OperatorFiles(paths: Set<String>, val portraitOwners: Map<String,
                 path.startsWith("chararts/") -> 0
                 path.startsWith("skinpack/") -> 1
                 path.startsWith("arts/dynchars/") -> 2
-                path.startsWith("audio/") -> when (path.substringBeforeLast('/').substringAfterLast('/')) {
-                    "voice_cn" -> 4
-                    "voice" -> 5
-                    else -> 6
+                path.startsWith("audio/") -> {
+                    val folder = path.lastIndexOf('/', path.lastIndexOf('/') - 1) + 1
+                    if (folder <= "audio/".length) continue
+                    when {
+                        path.startsWith("voice_cn/", folder) -> 4
+                        path.startsWith("voice/", folder) -> 5
+                        path.startsWith("voice", folder) -> 6
+                        else -> continue
+                    }
                 }
                 else -> continue
             }
-            val id = patterns[rank].matchEntire(path)?.groupValues?.get(1) ?: continue
-            byId.getOrPut(id) { ArrayList() }.add(Entry(rank, path))
+            // Character ids contain exactly two underscores. Only animated
+            // artwork and voice packs can append an outfit after the id.
+            val start = when (rank) {
+                0 -> "chararts/".length
+                1 -> "skinpack/".length
+                2 -> "arts/dynchars/".length
+                else -> path.lastIndexOf('/') + 1
+            }
+            if (!path.startsWith("char_", start)) continue
+            val limit = if (rank < 2) end else {
+                val code = path.indexOf('_', start + "char_".length)
+                if (code < 0) continue
+                val suffix = path.indexOf('_', code + 1)
+                if (suffix < 0) end else suffix
+            }
+            byId.getOrPut(path.substring(start, limit)) { ArrayList() }.add(Entry(rank, path))
         }
     }
 
     fun forOperator(operatorId: String, resourceIds: Set<String>): List<String> {
         val files = ArrayList<Entry>()
         for (id in resourceIds) byId[id.lowercase()]?.let(files::addAll)
-        for (stem in StoryPortraits.stems(resourceIds)) portraits[stem]?.let(files::addAll)
+        if (resourceIds.size == 1) {
+            val stem = resourceIds.first().lowercase().removePrefix("char_")
+            portraits[stem]?.let(files::addAll)
+            for (alias in StoryPortraits.aliasesFor(stem)) portraits[alias]?.let(files::addAll)
+        } else {
+            for (stem in StoryPortraits.stems(resourceIds)) portraits[stem]?.let(files::addAll)
+        }
         assigned[operatorId]?.let(files::addAll)
         files.sortWith(order)
         return files.map { it.path }
@@ -69,7 +94,6 @@ internal class OperatorFiles(paths: Set<String>, val portraitOwners: Map<String,
 
     private companion object {
         const val STORY = 3
-        val patterns = bundlePatterns("""(char_\d+_[a-z0-9]+)""", """(\d+_[a-z0-9]+)""")
         val order = compareBy<Entry>({ it.rank }, { it.path })
     }
 }

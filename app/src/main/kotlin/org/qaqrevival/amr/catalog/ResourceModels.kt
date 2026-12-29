@@ -149,8 +149,15 @@ object StoryPortraits {
         return operators["char_${id}_${base}2"]?.id
     }
 
-    fun stems(operatorIds: Set<String>): Set<String> {
-        val ids = operatorIds.map { it.lowercase().removePrefix("char_") }.toSet()
-        return ids + aliases.filterValues { it in ids }.keys
+    private val byOperator = aliases.entries.groupBy({ it.value }, { it.key })
+
+    internal fun aliasesFor(stem: String): List<String> = byOperator[stem].orEmpty()
+
+    fun stems(operatorIds: Set<String>): Set<String> = buildSet {
+        for (id in operatorIds) {
+            val stem = id.lowercase().removePrefix("char_")
+            add(stem)
+            addAll(aliasesFor(stem))
+        }
     }
 }
