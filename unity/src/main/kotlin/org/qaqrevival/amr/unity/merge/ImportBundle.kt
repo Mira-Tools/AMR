@@ -13,6 +13,8 @@ class ImportBundle private constructor(private val source: BundleFile, private v
     constructor(bundle: BundleFile) : this(bundle, null)
 
     val resident: BundleFile? get() = source.takeIf { index == null }
+    /** The file was renamed; nothing in it has changed. */
+    fun moved(file: File) { index?.file = file }
     fun full() = index?.full() ?: source
     fun summary() = BundleInspector.summarize(source, index?.assets)
     fun parts() = if (index == null) BundleParts.inspect(source) else BundleParts.read(index.assets)

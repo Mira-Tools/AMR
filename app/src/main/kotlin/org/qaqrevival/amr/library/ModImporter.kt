@@ -12,6 +12,8 @@ import org.qaqrevival.amr.work.LockedArchive
 import org.qaqrevival.amr.work.HeldImport
 import org.qaqrevival.amr.work.SimilarImport
 import org.qaqrevival.amr.work.ImportDecision
+import org.qaqrevival.amr.work.Stopper
+import org.qaqrevival.amr.work.TargetQuestion
 import org.qaqrevival.amr.unity.assets.BundleContents
 import org.qaqrevival.amr.unity.merge.ImportMatch
 import org.qaqrevival.amr.unity.merge.TextureReview
@@ -21,10 +23,14 @@ import kotlinx.coroutines.withContext
 import org.qaqrevival.amr.R
 import org.qaqrevival.amr.catalog.CharacterCatalog
 import org.qaqrevival.amr.core.AppJson
+import org.qaqrevival.amr.core.ContextTexts
 import org.qaqrevival.amr.core.Hashes
 import org.qaqrevival.amr.core.OperationLog
+import org.qaqrevival.amr.core.Texts
 import org.qaqrevival.amr.core.bundleWorkLock
+import org.qaqrevival.amr.core.formatBytes
 import org.qaqrevival.amr.core.newId
+import org.qaqrevival.amr.core.reason
 import org.qaqrevival.amr.core.writeAtomically
 import org.qaqrevival.amr.engine.GameSession
 import org.qaqrevival.amr.engine.Progress
@@ -37,7 +43,6 @@ import org.qaqrevival.amr.unity.merge.BundleMerger
 import org.qaqrevival.amr.unity.merge.ImportBundle
 import org.qaqrevival.amr.unity.merge.LooseArtwork
 import java.io.File
-import java.io.InputStream
 import java.security.MessageDigest
 import kotlin.coroutines.coroutineContext
 
@@ -50,6 +55,8 @@ sealed interface ImportSource {
     data class Remote(val path: String) : ImportSource {
         override val name: String get() = path.substringAfterLast('/')
     }
+    /** The volumes of one archive in their order, all picked by the user. */
+    data class Volumes(val parts: List<ImportSource>, override val name: String) : ImportSource
 }
 
 /** A source and the name its mods get; a blank [title] keeps the source's own name. */
@@ -68,6 +75,8 @@ data class ImportOutcome(
     val usable: List<String> = emptyList(),
     val reapply: Set<String> = emptySet(),
     val absent: List<String> = emptyList(),
+    /** Ended by the user; what is listed here was done before. */
+    val stopped: Boolean = false,
 )
 
 /**
@@ -83,23 +92,29 @@ class ModImporter(
     private val engine: org.qaqrevival.amr.engine.ApplyEngine,
     private val log: OperationLog,
     private val media: org.qaqrevival.amr.viewer.ViewerMedia,
+    internal val texts: Texts = ContextTexts(context),
+    /** Where files wait until they are in the library: on the same storage, so that moving them there copies nothing. */
+    private val staging: () -> File = { File(context.externalCacheDir ?: context.cacheDir, "import") },
+    internal val pixels: (File) -> LooseArtwork.Pixels = LoosePng::decode,
 ) {
-    private fun t(id: Int, vararg args: Any): String = context.getString(id, *args)
+    internal fun t(id: Int, vararg args: Any): String = texts.get(id, *args)
 
     private fun describe(result: ExtractResult.Failed): String = when (result.reason) {
         ExtractFailure.NOT_ARCHIVE -> t(R.string.extract_not_archive)
         ExtractFailure.TOO_MANY_FILES -> t(R.string.extract_too_many_files)
         ExtractFailure.TOO_LARGE -> t(R.string.extract_too_large)
         ExtractFailure.MEMORY -> t(R.string.extract_memory)
-        ExtractFailure.RAR5 -> t(R.string.extract_rar5)
-        ExtractFailure.OTHER -> result.detail
+        ExtractFailure.SPACE -> result.value.toLongOrNull()?.let { t(R.string.extract_space, formatBytes(it)) } ?: t(R.string.cause_space)
+        ExtractFailure.MISSING_VOLUME -> t(R.string.extract_missing_volume, result.value)
+        ExtractFailure.UNSUPPORTED -> t(R.string.extract_unsupported)
+        ExtractFailure.DAMAGED -> t(R.string.extract_damaged)
     }
 
-    private class Pending(val info: ModInfo, val comparison: SimilarImport)
+    internal class Pending(val info: ModInfo, val comparison: SimilarImport)
 
     /** Unambiguous imports are committed immediately. Similar versions stay in
      * .incoming across archive password retries until the whole batch is known. */
-    private class Session(val dir: File, val archives: ArchiveBatch) {
+    internal class Session(val dir: File, internal val archives: ArchiveBatch) {
         val pending = linkedMapOf<String, Pending>()
         val pendingByPart = hashMapOf<PartRef, MutableList<Pending>>()
         val reapply = linkedSetOf<String>()
@@ -108,6 +123,9 @@ class ModImporter(
         val failures = ArrayList<String>()
         val identical = ArrayList<String>()
         val present = LinkedHashSet<String>()
+        /** Asks which of several places in the game a file is for. */
+        var choose: suspend (TargetQuestion) -> Set<Int> = { emptySet() }
+        val names = GameNames()
         val count get() = imported.size + duplicates.size + failures.size + identical.size + pending.size
     }
 
@@ -121,7 +139,8 @@ class ModImporter(
     )
 
     fun cleanupStale() {
-        File(context.cacheDir, "import").listFiles()?.forEach { if (it.name !in sessions.keys) it.deleteRecursively() }
+        // Earlier versions unpacked on internal storage.
+        for (dir in setOf(staging(), File(context.cacheDir, "import"))) dir.listFiles()?.forEach { if (it.name !in sessions.keys) it.deleteRecursively() }
     }
 
     fun discard(sessionId: String) {
@@ -136,7 +155,15 @@ class ModImporter(
         is ImportSource.Folder -> runCatching {
             displayName(DocumentsContract.buildDocumentUriUsingTree(source.uri, DocumentsContract.getTreeDocumentId(source.uri)))
         }.getOrNull()?.let { source.copy(name = it) } ?: source
-        is ImportSource.Remote -> source
+        is ImportSource.Remote, is ImportSource.Volumes -> source
+    }
+
+    /** The volumes of a split archive as one source; everything else as it is. */
+    fun joined(sources: List<ImportSource>): List<ImportSource> {
+        val (folders, files) = sources.partition { it is ImportSource.Folder }
+        return folders + ArchiveVolumes.group(files) { it.name }.map { parts ->
+            parts.singleOrNull() ?: ImportSource.Volumes(parts, ArchiveVolumes.title(parts.map { it.name }))
+        }
     }
 
     suspend fun import(
@@ -146,41 +173,27 @@ class ModImporter(
         answers: Map<Int, String>?,
         resumeSession: String?,
         progress: Progress,
+        stopper: Stopper = Stopper(),
+        choose: suspend (TargetQuestion) -> Set<Int> = { emptySet() },
         ask: suspend (HeldImport) -> Map<String, ImportDecision>,
     ): ImportOutcome = withContext(Dispatchers.IO) {
         val id = resumeSession ?: newId()
         val session = if (resumeSession == null) {
-            val dir = File(context.cacheDir, "import/$id")
+            val dir = File(staging(), id)
             Session(dir, ArchiveBatch(dir, log, ::isUnityFs)).also { sessions[id] = it }
         } else sessions.getValue(id)
+        session.choose = choose
         try {
-            val sources = if (answers == null) stage(items, session, id, remote, progress) else emptyList()
-            val locked = session.archives.run(sources, answers,
-                progress = { name, done, total, archive ->
-                    val step = if (archive) R.string.import_step_extract else R.string.import_step_analyze
-                    progress.update(t(step, name), done, total)
-                },
-                failed = { name, error ->
-                    log.warn(t(R.string.item_detail, name, describe(error)), "Import")
-                    session.failures += t(R.string.item_detail, name, describe(error))
-                },
-            ) { unit, done, total ->
-                val nested = if (total == 1) progress else Progress { step, index, count ->
-                    // A loose file counts individually. Multiple bundles inside one
-                    // archive share its position in the outer queue.
-                    val completed = done + index.coerceAtMost(unit.fileCount - 1)
-                    val detail = if (unit.fileCount == 1 && count > 1) "$step (${index + 1}/$count)" else step
-                    progress.update(detail, completed, total)
-                }
-                val before = session.count
-                analyze(unit, game, nested, session)
-                if (session.count == before) {
-                    session.failures += t(R.string.item_detail, unit.sourceName, t(R.string.import_no_bundles))
-                }
+            var locked = emptyList<LockedArchive>()
+            // Stopping ends this part only. What it has finished is reported and stays.
+            val finished = stopper.run {
+                locked = work(items, session, id, remote, game, answers, progress)
             }
-            val keep = locked.isNotEmpty()
+            val keep = finished && locked.isNotEmpty()
             if (!keep) {
-                if (session.pending.isNotEmpty()) {
+                // What still needed a look at an earlier version is not brought in unseen.
+                if (!finished) for (left in session.pending.values) session.failures += t(R.string.item_detail, left.info.name, t(R.string.import_left_out))
+                if (finished && session.pending.isNotEmpty()) {
                     val pages = session.pending.values.map { it.comparison }
                     progress.update(t(R.string.import_review_waiting), 0, 0)
                     val accepted = ask(HeldImport(id, pages.map { it.incoming }, pages))
@@ -203,7 +216,7 @@ class ModImporter(
                 session.imported, session.duplicates, session.failures, locked, session.archives.skipped,
                 sessionId = id.takeIf { keep }, identical = session.identical, reapply = session.reapply,
                 usable = session.imported.mapNotNull { it.id.takeIf(usable::contains) },
-                absent = absent,
+                absent = absent, stopped = !finished,
             )
         } catch (e: Throwable) {
             discard(id)
@@ -211,124 +224,33 @@ class ModImporter(
         }
     }
 
-    private class Copy(val target: File, val read: ((InputStream) -> Unit) -> Unit)
-
-    /** Count actual documents first. A folder URI is not a unit of progress. */
-    private suspend fun stage(
-        items: List<ImportItem>, session: Session, id: String, remote: GameFs?, progress: Progress,
-    ): List<Staged> {
-        val copies = ArrayList<Copy>()
-        val units = ArrayList<Staged>()
-        val folders = mutableMapOf<File, String>()
-        for ((i, item) in items.withIndex()) {
-            coroutineContext.ensureActive()
-            val source = item.source
-            val sourcePath = when (source) {
-                is ImportSource.Document -> source.uri.path
-                is ImportSource.Folder -> source.uri.path
-                is ImportSource.Remote -> source.path
-            }
-            log.info("${source.name}\n$sourcePath\n${item.title}", "Import")
-            progress.update(t(R.string.import_step_scan, source.name), 0, 0)
-            val target = File(session.dir, "in/$i/${sanitize(source.name)}")
-            val planned = ArrayList<Copy>()
-            try {
-                val folder = when (source) {
-                    is ImportSource.Document -> {
-                        planned += document(source.uri, target)
-                        false
-                    }
-                    is ImportSource.Folder -> {
-                        planTree(source.uri, DocumentsContract.getTreeDocumentId(source.uri), target, 0, planned)
-                        true
-                    }
-                    is ImportSource.Remote -> {
-                        val fs = remote ?: throw java.io.IOException(t(R.string.import_needs_access, source.path))
-                        val entry = fs.stat(source.path) ?: throw java.io.IOException(t(R.string.import_missing_file, source.path))
-                        val files = if (entry.isDirectory) fs.find(source.path, emptyList(), maxDepth = 12, limit = 20000) else listOf(entry)
-                        for (file in files) {
-                            val out = if (entry.isDirectory) {
-                                val relative = file.path.removePrefix(source.path).trimStart('/')
-                                require(relative.isNotEmpty() && ".." !in relative.split('/'))
-                                File(target, relative)
-                            } else target
-                            planned += Copy(out) { consume -> fs.read(file.path, consume) }
-                        }
-                        entry.isDirectory
-                    }
-                }
-                if (planned.isEmpty()) session.failures += t(R.string.item_detail, source.name, t(R.string.import_no_bundles))
-                else {
-                    copies += planned
-                    units += Staged(source.name, item.title.trim().ifBlank { defaultTitle(source.name, folder) }, target, id)
-                    if (!folder && LoosePng.key(target) != null) {
-                        val provider = (source as? ImportSource.Document)?.uri?.authority.orEmpty()
-                        folders[target] = "$provider|${sourcePath?.substringBeforeLast('/', "")}"
-                    }
-                }
-            } catch (e: Exception) {
-                if (e is CancellationException) throw e
-                log.error(source.name, e, "Import")
-                session.failures += t(R.string.item_detail, source.name, e.message ?: e.javaClass.simpleName)
-            }
+    private suspend fun work(
+        items: List<ImportItem>, session: Session, id: String, remote: GameFs?, game: GameSession?, answers: Map<Int, String>?, progress: Progress,
+    ): List<LockedArchive> {
+        val sources = if (answers == null) ImportStaging(context, this, log, session.dir, id, remote, progress, session.failures).run(items) else emptyList()
+        fun nested(unit: Staged, done: Int, total: Int) = if (total == 1) progress else Progress { step, index, count ->
+            // A loose file counts individually. Multiple bundles inside one
+            // archive share its position in the outer queue.
+            val completed = done + index.coerceAtMost(unit.fileCount - 1)
+            val detail = if (unit.fileCount == 1 && count > 1) "$step (${index + 1}/$count)" else step
+            progress.update(detail, completed, total)
         }
-        val buffer = ByteArray(256 * 1024)
-        val ctx = coroutineContext
-        for ((i, copy) in copies.withIndex()) {
-            coroutineContext.ensureActive()
-            val step = t(R.string.import_step_copy, copy.target.name)
-            progress.update(step, i, copies.size)
-            try {
-                copy.target.parentFile?.mkdirs()
-                copy.read { input ->
-                    copy.target.outputStream().use { output ->
-                        while (true) {
-                            ctx.ensureActive()
-                            val count = input.read(buffer)
-                            if (count < 0) break
-                            output.write(buffer, 0, count)
-                        }
-                    }
-                }
-            } catch (e: Exception) {
-                copy.target.delete()
-                if (e is CancellationException) throw e
-                log.error(copy.target.name, e, "Import")
-                session.failures += t(R.string.item_detail, copy.target.name, e.message ?: e.javaClass.simpleName)
+        return session.archives.run(sources, answers,
+            progress = { name, done, total, archive ->
+                val step = if (archive) R.string.import_step_extract else R.string.import_step_analyze
+                progress.update(t(step, name), done, total)
+            },
+            failed = { name, error ->
+                log.warn(t(R.string.item_detail, name, describe(error)) + "\n" + error.detail, "Import")
+                session.failures += t(R.string.item_detail, name, describe(error))
+            },
+            stream = { unit, files, done, total -> streamed(unit, files, game, nested(unit, done, total), session) },
+        ) { unit, done, total ->
+            val before = session.count
+            analyze(unit, game, nested(unit, done, total), session)
+            if (session.count == before) {
+                session.failures += t(R.string.item_detail, unit.sourceName, t(R.string.import_no_bundles))
             }
-            progress.update(step, i + 1, copies.size)
-        }
-        progress.update(t(R.string.import_step_scan, ""), 0, 0)
-        val ready = units.filter { it.root.exists() }
-        val standalone = ready.filter { it.root !in folders }
-        val grouped = ready.filter { it.root in folders }.groupBy { folders[it.root] }.values.flatMap { files ->
-            val first = files.firstOrNull { LoosePng.isColor(it.root) }
-            if (first == null) files else listOf(first.copy(fileCount = files.size, looseFiles = files.map { it.root }))
-        }
-        return standalone + grouped
-    }
-
-    private fun document(uri: Uri, target: File) = Copy(target) { consume ->
-        context.contentResolver.openInputStream(uri)?.use(consume)
-            ?: throw java.io.IOException(t(R.string.import_cannot_read, target.name))
-    }
-
-    private suspend fun planTree(tree: Uri, documentId: String, target: File, depth: Int, planned: MutableList<Copy>) {
-        coroutineContext.ensureActive()
-        val columns = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE)
-        val children = context.contentResolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, documentId), columns, null, null, null)?.use { cursor ->
-            buildList<Triple<String, String?, String?>> {
-                while (cursor.moveToNext()) add(Triple(cursor.getString(0), cursor.getString(1), cursor.getString(2)))
-            }
-        } ?: throw java.io.IOException(t(R.string.import_cannot_read, target.name))
-        for ((id, name, mime) in children) {
-            val out = File(target, sanitize(name ?: id))
-            if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
-                if (depth < 12) planTree(tree, id, out, depth + 1, planned)
-                continue
-            }
-            if (planned.size >= 20000) throw java.io.IOException(t(R.string.import_folder_too_many_files))
-            planned += document(DocumentsContract.buildDocumentUriUsingTree(tree, id), out)
         }
     }
 
@@ -338,12 +260,17 @@ class ModImporter(
         }
     }.getOrNull()
 
-    private fun sanitize(name: String): String = name.replace(Regex("""[\\/:*?"<>|\u0000-\u001F]"""), "_").takeUnless { it.isBlank() || it == "." || it == ".." } ?: "mod"
+    internal fun sanitize(name: String): String = name.replace(Regex("""[\\/:*?"<>|\u0000-\u001F]"""), "_").takeUnless { it.isBlank() || it == "." || it == ".." } ?: "mod"
 
     /** A bundle found in a source. [unity] is false for a file that is only named like one. */
-    private class Found(val relative: String, val file: File, val unity: Boolean)
+    internal class Found(val relative: String, val file: File, val unity: Boolean)
 
     private val images = setOf("png", "jpg", "jpeg", "webp", "gif", "bmp")
+    private fun isPicture(name: String) = name.substringAfterLast('.', "").lowercase() in images
+    private fun isNote(name: String): Boolean {
+        val file = name.substringAfterLast('/').lowercase()
+        return file.substringAfterLast('.', "") in setOf("txt", "md") || file.startsWith("readme") || file.startsWith("说明")
+    }
 
     /** Saves every bundle of [unit] as versions of the parts it changes, and notes in [session] what became of each. */
     private suspend fun analyze(unit: Staged, game: GameSession?, progress: Progress, session: Session) {
@@ -351,134 +278,163 @@ class ModImporter(
         val base = if (root.isFile) root.parentFile!! else root
         val files = if (root.isFile) listOf(root) else root.walkTopDown().filter { it.isFile }.toList()
         val bundles = ArrayList<Found>()
-        val pictures = ArrayList<Pair<String, File>>()
-        val texts = ArrayList<Pair<String, File>>()
+        val sidecars = HashMap<String, File>()
         for (file in files) {
             val relative = file.relativeTo(base).invariantSeparatorsPath
-            val ext = file.extension.lowercase()
             when {
                 isUnityFs(file) -> bundles += Found(relative, file, unity = true)
-                ext in images -> pictures += relative to file
-                ext in setOf("txt", "md") || file.name.lowercase().startsWith("readme") || file.name.startsWith("说明") -> texts += relative to file
+                isPicture(relative) || isNote(relative) -> sidecars[relative] = file
                 // Not UnityFS but named like a bundle: replace the whole file if the game has it.
-                ext == "ab" && game?.index?.match(relative) != null -> bundles += Found(relative, file, unity = false)
+                file.extension.equals("ab", true) && game?.index?.match(relative) != null -> bundles += Found(relative, file, unity = false)
             }
         }
         if (bundles.isEmpty()) {
-            // Existing AB imports keep their own cover images. A loose-only source
-            // instead binds PNGs to a verified, pristine Android layout.
-            val groups = if (unit.looseFiles.isNotEmpty()) listOf(unit.looseFiles) else files.groupBy { it.parentFile }.values
-            val layouts = mutableMapOf<String, Set<String>>()
-            for (group in groups) {
-                if (group.none(LoosePng::isColor)) continue
-                if (game == null) throw java.io.IOException(t(R.string.png_needs_game))
-                importArtwork(unit, game, group, layouts, progress, session)
-            }
+            // Existing AB imports keep their own cover images. A source without any
+            // instead lays its files over the game's own bundles, by their names.
+            LooseImport(this, unit, base, game, progress, session).run(unit.looseFiles.ifEmpty { files })
             return
         }
-        val owners = if (pictures.isEmpty() && texts.isEmpty()) emptyMap() else ownersByFolder(bundles)
-        val picturesOf = shared(pictures, owners)
-        val textsOf = shared(texts, owners)
-        val renders = if (bundles.size > SHARED_LIMIT) 1 else 2
-        var saved = 0
-        for ((i, found) in bundles.withIndex()) {
+        val run = BundleRun(unit, bundles.map { it.relative }, sidecars.keys, game, progress, session)
+        for (found in bundles) {
             coroutineContext.ensureActive()
-            progress.update(t(R.string.import_step_analyze, found.file.name), i, bundles.size)
+            run.save(found, sidecars::get)
+        }
+        run.finish()
+    }
+
+    /** The bundles of one source, saved one after another with the pictures and notes that describe them. */
+    private inner class BundleRun(
+        private val unit: Staged, bundles: List<String>, sidecars: Collection<String>, private val game: GameSession?,
+        private val progress: Progress, private val session: Session,
+    ) {
+        private val total = bundles.size
+        private val renders = if (bundles.size > SHARED_LIMIT) 1 else 2
+        private val picturesOf: Map<String, List<String>>
+        private val notesOf: Map<String, List<String>>
+        private var done = 0
+        private var saved = 0
+
+        init {
+            val owners = if (sidecars.isEmpty()) emptyMap() else ownersByFolder(bundles)
+            picturesOf = shared(sidecars.filter(::isPicture), owners)
+            notesOf = shared(sidecars.filter { !isPicture(it) }, owners)
+        }
+
+        /** What has to be there before [bundle] can be saved. */
+        fun wants(bundle: String): List<String> = picturesOf[bundle].orEmpty() + notesOf[bundle].orEmpty()
+
+        suspend fun save(found: Found, sidecar: (String) -> File?) {
+            progress.update(t(R.string.import_step_analyze, found.file.name), done++, total)
             try {
                 val digest = identify(found.file)
-                bundleWorkLock.withLock {
-                    val bundle = if (found.unity) ImportBundle.open(found.file) else null
-                    val summary = bundle?.let { runCatching { it.summary() }.getOrNull() }
-                    val logical = if (found.unity) resolveLogical(found.relative, summary, game) else game?.index?.match(found.relative)?.logical
-                    val existing = library.imported(logical, found.relative, digest.sha1)
-                    if (existing.isNotEmpty()) {
-                        val known = existing.first()
-                        log.warn(t(R.string.import_duplicate, found.relative, known.info.name) + "\n${unit.sourceName}\n${library.dir(known.id)}", "Import")
-                        session.duplicates += t(R.string.import_duplicate, found.file.name, known.info.name)
-                        session.present += existing.map { it.id }
-                    } else if (game != null && logical != null && isGamesOwn(game, logical, digest)) {
-                        log.info("Identical to game · ${unit.sourceName}\n$logical\n${found.relative}", "Import")
-                        session.identical += found.file.name
-                    } else {
-                        val note = textsOf[found.relative].orEmpty().minByOrNull { it.first.length }?.second
-                        saved += save(unit, found, digest, bundle, summary, logical, picturesOf[found.relative].orEmpty(), note, renders, game, session).size
-                    }
-                }
+                // Recordings for a language that is not on this phone can be used for one that is.
+                val other = saveNow(found, digest, sidecar, foreign = true) ?: return
+                if (!LooseImport(this@ModImporter, unit, found.file.parentFile!!, game, progress, session).forAnotherLanguage(found, other))
+                    saveNow(found, digest, sidecar, foreign = false)
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
                 log.error(t(R.string.import_failed_log, found.relative), e)
-                session.failures += t(R.string.item_detail, found.file.name, e.message ?: e.javaClass.simpleName)
+                session.failures += t(R.string.item_detail, found.file.name, texts.reason(e))
+            } finally {
+                originals.clear()
+                // Its copy for this import has been read; the archive or document it came from is untouched.
+                if (found.file.path.startsWith(session.dir.path + File.separator)) found.file.delete()
             }
         }
-        if (saved > 0) log.info(t(R.string.import_done_log, unit.title, saved))
+
+        /** With [foreign] a voice bundle whose language is not installed is only named, by its path in the game. */
+        private suspend fun saveNow(found: Found, digest: ImportedFile, sidecar: (String) -> File?, foreign: Boolean): String? = bundleWorkLock.withLock {
+            val bundle = if (found.unity) ImportBundle.open(found.file) else null
+            val summary = bundle?.let { runCatching { it.summary() }.getOrNull() }
+            val logical = if (found.unity) resolveLogical(found.relative, summary, game) else game?.index?.match(found.relative)?.logical
+            val existing = library.imported(logical, found.relative, digest.sha1)
+            if (existing.isNotEmpty()) {
+                val known = existing.first()
+                log.warn(t(R.string.import_duplicate, found.relative, known.info.name) + "\n${unit.sourceName}\n${library.dir(known.id)}", "Import")
+                session.duplicates += t(R.string.import_duplicate, found.file.name, known.info.name)
+                session.present += existing.map { it.id }
+            } else if (game != null && logical != null && isGamesOwn(game, logical, digest)) {
+                log.info("Identical to game · ${unit.sourceName}\n$logical\n${found.relative}", "Import")
+                session.identical += found.file.name
+            } else if (foreign && game != null && bundle != null && logical != null && LooseImport.languages(game, logical).isNotEmpty()) {
+                return logical
+            } else {
+                val note = notesOf[found.relative].orEmpty().minByOrNull { it.length }?.let(sidecar)
+                saved += save(unit, found, digest, bundle, summary, logical,
+                    picturesOf[found.relative].orEmpty().mapNotNull { name -> sidecar(name)?.let { name to it } }, note, renders, game, session).size
+            }
+            null
+        }
+
+        fun finish() {
+            if (saved > 0) log.info(t(R.string.import_done_log, unit.title, saved))
+        }
     }
 
-    private suspend fun importArtwork(
-        unit: Staged, game: GameSession, files: List<File>, layouts: MutableMap<String, Set<String>>,
-        progress: Progress, session: Session,
-    ) {
-        val failures = session.failures
-        val duplicates = session.duplicates
-        fun pristine(logical: String): ByteArray {
-            val info = game.index.resolve(logical) ?: error(t(R.string.png_target, logical))
-            return engine.pristineOriginal(game, info) ?: error(t(R.string.png_target, logical))
-        }
-        val inputs = linkedMapOf<String, MutableList<LooseArtwork.Input>>()
-        val groups = files.filter { LoosePng.key(it) != null }.groupBy { LoosePng.key(it)!! }
-        for ((i, entry) in groups.entries.withIndex()) {
-            coroutineContext.ensureActive()
-            val key = entry.key
-            progress.update(t(R.string.import_step_analyze, key), i, groups.size)
-            try {
-                val input = LoosePng.group(key, entry.value)
-                val logical = LooseArtwork.candidates(key).filter { path ->
-                    game.index.resolve(path) != null && key in layouts.getOrPut(path) {
-                        LooseArtwork.available(BundleFile.read(pristine(path)) { _, flags -> flags and 4 == 0 }, path)
-                    }
-                }.singleOrNull() ?: error(t(R.string.png_target, key))
-                inputs.getOrPut(logical) { mutableListOf() } += input
-            } catch (e: Exception) {
-                if (e is CancellationException) throw e
-                failures += t(R.string.item_detail, key, e.message.orEmpty())
+    /**
+     * Takes an archive whose list tells what every file is: bundles are saved as soon as they and
+     * what describes them are unpacked, and deleted at once. Null where the files have to be seen first.
+     */
+    private fun streamed(unit: Staged, files: List<ArchiveEntry>, game: GameSession?, progress: Progress, session: Session): Streamed? {
+        val names = files.map { it.name.replace('\\', '/').trimStart('/') }
+        val bundles = names.filter { it.endsWith(".ab", true) }
+        if (bundles.size < 2) return null
+        val sidecars = names.filter { isPicture(it) || isNote(it) }.toSet()
+        // Anything else could be a bundle under another name, which would share the pictures.
+        if (names.any { !it.endsWith(".ab", true) && it !in sidecars && it.substringAfterLast('.', "").lowercase() !in KNOWN_COMPANIONS }) return null
+        val run = BundleRun(unit, bundles, sidecars, game, progress, session)
+        return object : Streamed {
+            private val here = HashMap<String, File>()
+            private val waiting = LinkedHashMap<String, File>()
+            private val before = session.count
+
+            override suspend fun take(name: String, file: File) {
+                if (name in sidecars) here[name] = file else if (name.endsWith(".ab", true)) waiting[name] = file
+                for ((bundle, content) in waiting.toList()) if (run.wants(bundle).all(here::containsKey)) {
+                    waiting -= bundle
+                    save(bundle, content)
+                }
             }
-        }
-        for ((logical, pages) in inputs) {
-            coroutineContext.ensureActive()
-            val names = pages.associate { page -> page.key to groups.getValue(page.key).single(LoosePng::isColor) }.toMutableMap()
-            fun label() = names.values.joinToString { it.name }
-            try {
-                val prepared = bundleWorkLock.withLock {
-                    BundleMerger.prepareArtwork(BundleFile.read(pristine(logical)), logical, pages, engine.codec) { key, reason ->
-                        names.remove(key)
-                        failures += t(R.string.item_detail, key, reason.message.orEmpty())
-                    }
-                }
-                if (names.isEmpty()) continue
-                val label = label()
-                if (prepared == null) {
-                    duplicates += t(R.string.warning_no_change, label)
-                    continue
-                }
-                val (bytes, ids) = prepared
-                val sha1 = Hashes.sha1(bytes)
-                val existing = library.imported(logical, label, sha1)
-                if (existing.isNotEmpty()) {
-                    duplicates += t(R.string.import_duplicate, label, existing.first().info.name)
-                    session.present += existing.map { it.id }
-                    continue
-                }
-                val bundle = ImportBundle(BundleFile.read(bytes))
-                save(unit, Found(label, names.values.first(), true), ImportedFile(sha1, Hashes.md5(bytes), bytes.size.toLong()),
-                    bundle, bundle.summary(), logical, emptyList(), null, 1, game, session,
-                    textures = ids, generated = bytes)
-            } catch (e: Throwable) {
-                if (e is CancellationException) throw e
-                val label = label()
-                log.error(t(R.string.import_failed_log, label), e)
-                failures += t(R.string.item_detail, label, e.message ?: e.javaClass.simpleName)
+
+            private suspend fun save(name: String, file: File) {
+                val unity = isUnityFs(file)
+                if (unity || game?.index?.match(name) != null) run.save(Found(name, file, unity), here::get) else file.delete()
+            }
+
+            override suspend fun finish() {
+                for ((name, file) in waiting) save(name, file)
+                run.finish()
+                if (session.count == before) session.failures += t(R.string.item_detail, unit.sourceName, t(R.string.import_no_bundles))
             }
         }
     }
+
+    /** Saves a bundle made here from the game's own and what was imported. */
+    internal suspend fun store(
+        unit: Staged, label: String, file: File, logical: String, bytes: ByteArray, game: GameSession, session: Session,
+        textures: Set<Long>? = null, description: String = "",
+    ) {
+        val sha1 = Hashes.sha1(bytes)
+        val existing = library.imported(logical, label, sha1)
+        if (existing.isNotEmpty()) {
+            session.duplicates += t(R.string.import_duplicate, label, existing.first().info.name)
+            session.present += existing.map { it.id }
+            return
+        }
+        val bundle = ImportBundle(BundleFile.read(bytes))
+        save(unit, Found(label, file, true), ImportedFile(sha1, Hashes.md5(bytes), bytes.size.toLong()),
+            bundle, bundle.summary(), logical, emptyList(), null, 1, game, session, textures = textures, generated = bytes, about = description)
+    }
+
+    /** The game's own copy of [logical]; fails with a sentence for the user when there is none to trust. */
+    internal fun original(game: GameSession, logical: String): ByteArray {
+        val info = game.index.resolve(logical) ?: throw java.io.IOException(t(R.string.png_target, logical))
+        return engine.pristineOriginal(game, info) ?: throw java.io.IOException(t(R.string.import_original_missing, logical))
+    }
+
+    internal fun warn(label: String, error: Throwable) = log.warn("$label\n${error.stackTraceToString().take(4096)}", "Import")
+    internal val codec get() = engine.codec
+    internal val operators get() = catalog.operators.value
 
     /** One bounded pass supplies both the import identity and the game checksum. */
     private suspend fun identify(file: File): ImportedFile {
@@ -517,10 +473,10 @@ class ModImporter(
     }.getOrDefault(false)
 
     /** Stop retaining descendants once a folder is known to describe the pack as a whole. */
-    private fun ownersByFolder(bundles: List<Found>): Map<String, List<Found>> {
-        val byFolder = hashMapOf<String, MutableList<Found>>()
+    private fun ownersByFolder(bundles: List<String>): Map<String, List<String>> {
+        val byFolder = hashMapOf<String, MutableList<String>>()
         for (bundle in bundles) {
-            var dir = bundle.relative.substringBeforeLast('/', "")
+            var dir = bundle.substringBeforeLast('/', "")
             while (true) {
                 val owners = byFolder.getOrPut(dir) { ArrayList() }
                 if (owners.size > SHARED_LIMIT) break
@@ -537,16 +493,18 @@ class ModImporter(
      * (or under the nearest folder above that holds any); when those are many it describes the
      * pack rather than a mod, and goes to none.
      */
-    private fun shared(entries: List<Pair<String, File>>, byFolder: Map<String, List<Found>>): Map<String, List<Pair<String, File>>> {
-        val out = HashMap<String, MutableList<Pair<String, File>>>()
+    private fun shared(entries: List<String>, byFolder: Map<String, List<String>>): Map<String, List<String>> {
+        val out = HashMap<String, MutableList<String>>()
         for (entry in entries) {
-            var dir = entry.first.substringBeforeLast('/', "")
+            var dir = entry.substringBeforeLast('/', "")
             while (dir.isNotEmpty() && dir !in byFolder) dir = dir.substringBeforeLast('/', "")
             val owners = byFolder[dir].orEmpty()
-            if (owners.size <= SHARED_LIMIT) owners.forEach { out.getOrPut(it.relative) { ArrayList() } += entry }
+            if (owners.size <= SHARED_LIMIT) owners.forEach { out.getOrPut(it) { ArrayList() } += entry }
         }
         return out
     }
+
+    internal fun isUnity(head: ByteArray) = head.size >= 8 && BundleFile.isUnityFs(head)
 
     private fun isUnityFs(file: File): Boolean = runCatching {
         val head = ByteArray(8)
@@ -599,12 +557,13 @@ class ModImporter(
         } else if (game != null && logical != null && bundle != null) {
             runCatching {
                 val info = game.index.resolve(logical) ?: return@runCatching
-                val current = game.fs.md5(game.paths.bundle(info.stored))
-                if (current == md5) {
+                val stored = game.paths.bundle(info.stored)
+                // Only a file of the same length can be the same.
+                if (game.fs.stat(stored)?.size == size && game.fs.md5(stored) == md5) {
                     warnings += ModWarning(ModWarning.SAME_AS_GAME, name)
                 }
                 // Measure against the unmodified original; skip when none can be trusted.
-                val original = pristineBundle(game, info) ?: return@runCatching
+                val original = originals.bundle(game, info) ?: return@runCatching
                 val result = bundle.delta(original, engine.codec)
                 if (result.matchedFile) {
                     delta = result.delta.sorted()
@@ -616,7 +575,7 @@ class ModImporter(
                 } else {
                     warnings += ModWarning(ModWarning.FILE_MISMATCH, name)
                 }
-            }.onFailure { log.warn(t(R.string.import_compare_failed, name, it.message ?: "")) }
+            }.onFailure { if (it is CancellationException) throw it else log.warn(t(R.string.import_compare_failed, name, it.message ?: "")) }
         }
         val type = ContentTypes.classify(logical)
         return ModFile(
@@ -644,6 +603,41 @@ class ModImporter(
     private fun pristineBundle(game: GameSession, info: org.qaqrevival.amr.game.AbInfo): BundleFile? =
         engine.pristineOriginal(game, info)?.let { BundleFile.read(it) }
 
+    /**
+     * The game's own file while the parts of one bundle are measured and compared: read and
+     * unpacked once instead of once for every part. A large one is let go of when memory is short.
+     */
+    private inner class Originals {
+        private var key: String? = null
+        private var bundle: BundleFile? = null
+        private var contents: BundleContents? = null
+
+        fun bundle(game: GameSession, info: org.qaqrevival.amr.game.AbInfo): BundleFile? {
+            val wanted = "${game.server}|${game.index.versionId}|${info.logical}"
+            if (key == wanted) return bundle
+            clear()
+            val read = pristineBundle(game, info)
+            if (read != null && read.nodes.sumOf { it.data.size.toLong() } > Runtime.getRuntime().maxMemory() / 6) return read
+            key = wanted
+            bundle = read
+            return read
+        }
+
+        fun contents(game: GameSession, info: org.qaqrevival.amr.game.AbInfo): BundleContents? {
+            val source = bundle(game, info) ?: return null
+            if (source !== bundle) return BundleContents.read(source, consume = true)
+            return contents ?: BundleContents.read(source).also { contents = it }
+        }
+
+        fun clear() {
+            key = null
+            bundle = null
+            contents = null
+        }
+    }
+
+    private val originals = Originals()
+
     private suspend fun finishReview(session: Session, accepted: Map<String, ImportDecision>, progress: Progress) {
         val kept = arrayListOf<ModInfo>()
         val total = session.pending.size
@@ -668,7 +662,7 @@ class ModImporter(
                 throw e
             } catch (e: Exception) {
                 log.error(t(R.string.import_failed_log, info.name), e)
-                session.failures += t(R.string.item_detail, info.name, e.message ?: e.javaClass.simpleName)
+                session.failures += t(R.string.item_detail, info.name, texts.reason(e))
             }
         }
         library.adopt(kept)
@@ -686,7 +680,7 @@ class ModImporter(
                 throw e
             } catch (e: Exception) {
                 log.error(t(R.string.import_failed_log, incoming.name), e)
-                session.failures += t(R.string.item_detail, incoming.name, e.message ?: e.javaClass.simpleName)
+                session.failures += t(R.string.item_detail, incoming.name, texts.reason(e))
             }
         }
         progress.update(t(R.string.import_review_done), total, total)
@@ -719,7 +713,9 @@ class ModImporter(
         }
         val edits = info.file.delta?.toSet()
         var similar: Pending? = null
-        fun compare(name: String, ids: Set<Long>?, layer: String? = null, pending: Boolean = false, read: () -> BundleContents?): Boolean {
+        fun compare(
+            name: String, ids: Set<Long>?, layer: String? = null, pending: Boolean = false, later: (() -> BundleContents?)? = null, read: () -> BundleContents?,
+        ): Boolean {
             ctx.ensureActive()
             return try {
                 val other = read() ?: return false
@@ -727,7 +723,7 @@ class ModImporter(
                 when (review.importMatch(engine.codec, ids, edits) { ctx.ensureActive() }) {
                     ImportMatch.EXACT -> true
                     ImportMatch.SIMILAR -> {
-                        if (!pending && similar == null) similar = candidate(info, name, layer, read)
+                        if (!pending && similar == null) similar = candidate(info, name, layer, later ?: read)
                         false
                     }
                     ImportMatch.DISTINCT -> false
@@ -756,9 +752,10 @@ class ModImporter(
                 return false
             }
         }
-        if (game != null && compare(t(R.string.parts_original), null) {
+        if (game != null && compare(t(R.string.parts_original), null, later = {
+                // The review can be opened much later, from the file as it is then.
                 game.index.resolve(logical)?.let { pristineBundle(game, it) }?.let { BundleContents.read(it, consume = true) }
-            }) {
+            }) { game.index.resolve(logical)?.let { originals.contents(game, it) } }) {
             session.identical += info.name
             return false
         }
@@ -783,6 +780,7 @@ class ModImporter(
         session: Session,
         textures: Set<Long>? = null,
         generated: ByteArray? = null,
+        about: String = "",
     ): List<ModInfo> {
         val origin = newId()
         val name = sanitize(logical?.substringAfterLast('/') ?: found.file.name)
@@ -797,7 +795,7 @@ class ModImporter(
             return emptyList()
         }
         val skippedBefore = session.count
-        val description = note?.let { readText(it) }.orEmpty()
+        val description = note?.let { readText(it) } ?: about
         val author = Regex("""(?:作者|制作|author)\s*[:：]\s*(.+)""", RegexOption.IGNORE_CASE).find(description)?.groupValues?.get(1)?.trim().orEmpty()
         val source = ModInfo(
             id = origin,
@@ -857,8 +855,9 @@ class ModImporter(
             val dir = library.incoming(info.id)
             val target = File(dir, info.file.path)
             // The entire .incoming directory is unpublished until store() renames it.
-            if (data == null) input.copyTo(target, overwrite = true, bufferSize = 128 * 1024)
-            else target.writeAtomically(data::writeTo)
+            if (data != null) target.writeAtomically(data::writeTo)
+            else if (session != null && input.path.startsWith(session.dir.path + File.separator) && input.renameTo(target)) opened?.moved(target)
+            else input.copyTo(target, overwrite = true, bufferSize = 128 * 1024)
             staged += info.copy(previews = draw(info, File(dir, ModLibrary.PREVIEWS).apply { mkdirs() }))
         }
         try {
@@ -1160,10 +1159,16 @@ class ModImporter(
         /** Up to this many bundles share the pictures and notes beside them, and get a second rendered preview. */
         private const val SHARED_LIMIT = 4
 
+        /** Files found beside bundles that are no bundles themselves. Archives among them are opened afterwards. */
+        private val KNOWN_COMPANIONS = setOf(
+            "zip", "7z", "rar", "mp4", "webm", "psd", "skel", "atlas", "json", "ini", "url", "html", "htm", "pdf", "doc", "docx",
+            "wav", "ogg", "mp3", "bat", "exe", "db", "nomedia", "ds_store", "xml", "lnk",
+        )
+
         /** The name versions from [source] get unless another is typed: its own, without a file's extension. */
         fun defaultTitle(source: ImportSource): String = defaultTitle(source.name, source is ImportSource.Folder)
 
         /** Folder names keep their dots ("skin v1.2"); only files lose the extension. */
-        private fun defaultTitle(name: String, folder: Boolean): String = (if (folder) name else name.substringBeforeLast('.')).ifBlank { name }
+        internal fun defaultTitle(name: String, folder: Boolean): String = (if (folder) name else name.substringBeforeLast('.')).ifBlank { name }
     }
 }

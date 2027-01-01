@@ -6,6 +6,7 @@ import org.qaqrevival.amr.unity.compress.Lz4
 import org.qaqrevival.amr.unity.compress.Lzma
 import org.qaqrevival.amr.unity.io.ByteReader
 import org.qaqrevival.amr.unity.io.ByteWriter
+import org.qaqrevival.amr.unity.io.FormatReason
 import org.qaqrevival.amr.unity.io.UnityFormatException
 import org.qaqrevival.amr.unity.serialized.ByteRegion
 import java.io.File
@@ -361,11 +362,11 @@ class BundleFile(
             val newFlags = isNewFlagLayout(engine)
             // UnityCN-encrypted archives: 0x1400 in the new layout, 0x200 in the old one.
             val encrypted = if (newFlags) flags and 0x1400 != 0 else flags and FLAG_PADDING_AT_START != 0
-            if (encrypted) throw UnityFormatException("Encrypted bundles are not supported")
+            if (encrypted) throw UnityFormatException("Encrypted bundles are not supported", reason = FormatReason.ENCRYPTED)
             val atEnd = flags and FLAG_INFO_AT_END != 0
             val infoOffset = if (atEnd) endOf(input.size, declared) - infoCompressedSize else reader.position
             if (infoSize.toLong() + infoCompressedSize > Runtime.getRuntime().maxMemory() / 3)
-                throw UnityFormatException("Bundle directory exceeds memory budget")
+                throw UnityFormatException("Bundle directory exceeds memory budget", reason = FormatReason.MEMORY)
             val info = input.decode(flags and 0x3F, infoOffset, infoCompressedSize, infoSize)
             var position = if (atEnd) reader.position else infoOffset + infoCompressedSize
             val infoReader = ByteReader(info, bigEndian = true)
@@ -413,7 +414,7 @@ class BundleFile(
             }
             // Check expanded size, including overlapping nodes, before allocating any payload.
             if (requested > Runtime.getRuntime().maxMemory() * 7 / 8)
-                throw UnityFormatException("Bundle nodes exceed memory budget ($requested bytes)")
+                throw UnityFormatException("Bundle nodes exceed memory budget ($requested bytes)", reason = FormatReason.MEMORY)
             val nodes = entries.mapIndexed { i, entry ->
                 BundleNode(entry.path, entry.flags, ByteArray(if (checks == null) sizes[i] else 0)).also {
                     it.expandedSize = entry.size.toInt()

@@ -3,6 +3,7 @@ package org.qaqrevival.amr.unity.merge
 import org.qaqrevival.amr.unity.ark.LogicalPath
 import org.qaqrevival.amr.unity.assets.*
 import org.qaqrevival.amr.unity.bundle.StreamRange
+import org.qaqrevival.amr.unity.io.FormatReason
 import org.qaqrevival.amr.unity.io.UnityFormatException
 import org.qaqrevival.amr.unity.serialized.*
 import org.qaqrevival.amr.unity.spine.SpineAtlas
@@ -169,7 +170,7 @@ internal class TextureTransfer(
         write: ((Page, Surface) -> Unit)?,
     ): Set<Long> {
         if (src.name.isBlank() || src.name != dst.name || src.names.isEmpty()) {
-            throw UnityFormatException("PC texture bundle has no matching Android asset bundle")
+            throw UnityFormatException("PC texture bundle has no matching Android asset bundle", reason = FormatReason.INCOMPATIBLE)
         }
         val changed = linkedSetOf<Long>()
         val claimed = hashSetOf<Long>()
@@ -205,7 +206,7 @@ internal class TextureTransfer(
                 if (keys.any { key -> targetParts[key]?.containsAll(target.ids) != true } ||
                     targetParts.any { (key, ids) -> key !in parts && ids.any { it in target.ids } } ||
                     sourceParts.any { (key, ids) -> key !in parts && ids.any { it in page.ids } }) {
-                    throw UnityFormatException("Shared or relocated PC texture ${page.id}")
+                    throw UnityFormatException("Shared or relocated PC texture ${page.id}", reason = FormatReason.INCOMPATIBLE)
                 }
                 selected += keys
             }
@@ -225,10 +226,10 @@ internal class TextureTransfer(
                         src.contents.textBytes(spine.skel)?.contentEquals(dst.contents.textBytes(other.skel)) == true &&
                         src.contents.textBytes(spine.atlas)?.contentEquals(dst.contents.textBytes(other.atlas)) == true
                 }
-            }) throw UnityFormatException("PC skeleton or atlas differs without a transferable texture")
+            }) throw UnityFormatException("PC skeleton or atlas differs without a transferable texture", reason = FormatReason.INCOMPATIBLE)
         if (parts != null && (parts.isEmpty() || !selected.containsAll(parts)) ||
             pending.any { id -> parts == null || parts.any { key -> id in sourceParts[key].orEmpty() } }) {
-            throw UnityFormatException("Unmatched PC texture, unsupported format or incompatible atlas: ${pending.take(3)}")
+            throw UnityFormatException("Unmatched PC texture, unsupported format or incompatible atlas: ${pending.take(3)}", reason = FormatReason.INCOMPATIBLE)
         }
         return changed
     }

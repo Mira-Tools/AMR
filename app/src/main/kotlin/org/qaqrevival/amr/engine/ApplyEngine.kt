@@ -11,6 +11,7 @@ import org.qaqrevival.amr.core.bundleWorkLock
 import org.qaqrevival.amr.library.FileKind
 import org.qaqrevival.amr.core.OperationLog
 import org.qaqrevival.amr.core.Texts
+import org.qaqrevival.amr.core.reason
 import org.qaqrevival.amr.R
 import org.qaqrevival.amr.game.AbInfo
 import org.qaqrevival.amr.game.CheckLists
@@ -188,6 +189,8 @@ class ApplyEngine(
                 coroutineContext.ensureActive()
                 if (stopRequested()) {
                     skipped += texts.get(R.string.quality_stopped)
+                    // What was not reached keeps what it has, and so do the choices made for it.
+                    rejected += keys.subList(i, keys.size)
                     break
                 }
                 val layers = desired[key].orEmpty()
@@ -340,7 +343,7 @@ class ApplyEngine(
                     if (e is CancellationException) throw e
                     rejected += key
                     log.error(texts.get(R.string.sync_failed_log, display) + "\n" + context(), e, "Apply")
-                    val reason = if (e is OutOfMemoryError) texts.get(R.string.sync_bundle_memory) else e.message ?: e.javaClass.simpleName
+                    val reason = if (e is OutOfMemoryError) texts.get(R.string.sync_bundle_memory) else texts.reason(e)
                     errors += texts.get(R.string.sync_item_detail, display, reason)
                 }
             }

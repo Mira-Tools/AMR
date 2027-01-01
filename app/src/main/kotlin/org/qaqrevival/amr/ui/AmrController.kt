@@ -73,6 +73,8 @@ interface AmrController {
     val importRequest: StateFlow<ImportRequest?>
     /** One similar version awaiting a decision during import. */
     val held: StateFlow<HeldImport?>
+    /** Files of the running import that fit several places in the game, until one is chosen. */
+    val target: StateFlow<org.qaqrevival.amr.work.TargetQuestion?>
     /** Versions the last import brought, until the user uses them all or leaves them; asked once. */
     val usable: StateFlow<UsableImport?>
     /** Versions in use that change nothing in the game, until they are kept or deleted. */
@@ -109,6 +111,8 @@ interface AmrController {
     fun setTextureQuality(scope: org.qaqrevival.amr.core.QualityScope, enabled: Boolean)
     fun applyAllArtwork()
     fun stopArtwork()
+    /** Ends the running operation where it allows it. What is done stays. */
+    fun stop()
 
     // ---- library -------------------------------------------------------------------------------
     fun upgradeLibrary()
@@ -122,6 +126,7 @@ interface AmrController {
     /** Imports the held files all the same, or lets them go. */
     fun answerHeld(import: Boolean)
     fun answerUsable(use: Boolean)
+    fun answerTarget(chosen: Set<Int>)
     /** Keeps versions that were asked about ([redundant], [absent]); they are not asked about again. */
     fun keep(ids: Collection<String>)
     fun dismissFound()
@@ -161,6 +166,11 @@ interface AmrController {
     fun toggleFavorite(operatorId: String)
     fun toggleHidden(operatorId: String)
 
+    /** Versions that were replaced by a similar one on import. */
+    suspend fun replacedMods(): List<org.qaqrevival.amr.library.ReplacedMod>
+    suspend fun restoreReplaced(key: String)
+    suspend fun deleteReplaced(keys: Collection<String>)
+
     // ---- viewer --------------------------------------------------------------------------------
     val media: ViewerMedia
     /** Files last picked to look at, for [org.qaqrevival.amr.viewer.ViewerTarget.PICKED]. */
@@ -188,6 +198,8 @@ interface AmrController {
     fun setRepeatAnimations(value: Boolean)
     fun setLanguage(language: AppLanguage)
     fun setScanFolders(folders: Set<String>)
+    /** How many originals of earlier game versions are kept of every replaced file. */
+    fun setKeepBackups(count: Int)
 
     // ---- data ----------------------------------------------------------------------------------
     suspend fun backupSize(): Long

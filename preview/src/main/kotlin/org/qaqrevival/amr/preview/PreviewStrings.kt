@@ -8,7 +8,7 @@ import org.w3c.dom.Element
 import java.util.Locale
 import javax.xml.parsers.DocumentBuilderFactory
 
-/** The app's `strings.xml` files, read from the classpath and looked up by the generated ids. */
+/** The app's `strings*.xml` files, read from the classpath and looked up by the generated ids. */
 object PreviewStrings {
     private class Table(val strings: Map<String, String>, val plurals: Map<String, Map<String, String>>)
 
@@ -28,10 +28,15 @@ object PreviewStrings {
     }
 
     private fun load(folder: String): Table {
-        val stream = PreviewStrings::class.java.getResourceAsStream("/$folder/strings.xml") ?: return Table(emptyMap(), emptyMap())
-        val root = stream.use { DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(it).documentElement }
         val strings = HashMap<String, String>()
         val plurals = HashMap<String, Map<String, String>>()
+        for (file in RNames.files) read("/$folder/$file", strings, plurals)
+        return Table(strings, plurals)
+    }
+
+    private fun read(path: String, strings: HashMap<String, String>, plurals: HashMap<String, Map<String, String>>) {
+        val stream = PreviewStrings::class.java.getResourceAsStream(path) ?: return
+        val root = stream.use { DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(it).documentElement }
         val nodes = root.childNodes
         for (i in 0 until nodes.length) {
             val element = nodes.item(i) as? Element ?: continue
@@ -48,7 +53,6 @@ object PreviewStrings {
                 }
             }
         }
-        return Table(strings, plurals)
     }
 
     /** Android's resource escapes: backslash sequences and optional surrounding quotes. */

@@ -56,7 +56,12 @@ class ResourceManifest(
     companion object {
         private const val SIGNATURE_SIZE = 128
 
-        fun parse(bytes: ByteArray, includeBundle: (String) -> Boolean = { true }): ResourceManifest {
+        /** The name an asset's own objects usually have: its file name in lower case, without the extension. */
+        fun stem(path: String): String = path.substring(path.lastIndexOf('/') + 1).substringBeforeLast('.').lowercase()
+
+        fun parse(
+            bytes: ByteArray, includeAsset: (String) -> Boolean = { true }, includeBundle: (String) -> Boolean = { true },
+        ): ResourceManifest {
             if (bytes.size <= SIGNATURE_SIZE + 8) throw UnityFormatException("Manifest too small")
             val buf = ByteBuffer.wrap(bytes, SIGNATURE_SIZE, bytes.size - SIGNATURE_SIZE).slice().order(ByteOrder.LITTLE_ENDIAN)
             val root = buf.getInt(0)
@@ -104,7 +109,7 @@ class ResourceManifest(
                 val index = int(entry, 1)
                 val bundle = selected.getOrNull(index) ?: continue
                 val path = string(entry, 3) ?: continue
-                if (path.isEmpty() || bundle.isEmpty()) continue
+                if (path.isEmpty() || bundle.isEmpty() || !includeAsset(path)) continue
                 assets.getOrPut(bundle) { ArrayList() } += path
             }
             return ResourceManifest(bundleNames, assets)

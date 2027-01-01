@@ -119,6 +119,9 @@ data class LibraryMod(
     val layerKey: String get() = "$id:${info.file.sha1}"
 }
 
+/** A version a similar one took the place of when that was imported. It is kept outside the library. */
+data class ReplacedMod(val key: String, val info: ModInfo, val size: Long, val replacedAt: Long)
+
 /** Preserve the user's order, which determines the winner for overlapping versions. */
 fun usableIds(mods: List<LibraryMod>, requested: Collection<String>): List<String> {
     if (requested.isEmpty()) return emptyList()

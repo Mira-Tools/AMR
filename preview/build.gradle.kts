@@ -18,15 +18,16 @@ java {
 
 /** Turns the app's string names into the `R.string` / `R.plurals` constants the shared sources use. */
 abstract class GenerateR : DefaultTask() {
-    @get:InputFile
-    abstract val strings: RegularFileProperty
+    @get:InputFiles
+    abstract val strings: ConfigurableFileCollection
 
     @get:OutputDirectory
     abstract val output: DirectoryProperty
 
     @TaskAction
     fun generate() {
-        val text = strings.get().asFile.readText()
+        val files = strings.files.sortedBy { it.name }
+        val text = files.joinToString("\n") { it.readText() }
         fun names(tag: String) = Regex("<$tag\\s+name=\"([^\"]+)\"").findAll(text).map { it.groupValues[1] }.toList()
         val stringNames = names("string")
         val pluralNames = names("plurals")
@@ -43,6 +44,7 @@ abstract class GenerateR : DefaultTask() {
             appendLine("}")
             appendLine()
             appendLine("object RNames {")
+            appendLine("    val files: List<String> = listOf(${files.joinToString { "\"${it.name}\"" }})")
             appendLine("    val strings: List<String> = listOf(${stringNames.joinToString { "\"$it\"" }})")
             appendLine("    val plurals: List<String> = listOf(${pluralNames.joinToString { "\"$it\"" }})")
             appendLine("}")
@@ -54,7 +56,7 @@ abstract class GenerateR : DefaultTask() {
 }
 
 val generateR = tasks.register<GenerateR>("generateR") {
-    strings.set(rootProject.layout.projectDirectory.file("app/src/main/res/values/strings.xml"))
+    strings.from(rootProject.layout.projectDirectory.dir("app/src/main/res/values").asFileTree.matching { include("strings*.xml") })
     output.set(layout.buildDirectory.dir("generated/r"))
 }
 
@@ -83,7 +85,7 @@ kotlin {
 sourceSets.main {
     resources.srcDir(rootProject.layout.projectDirectory.dir("app/src/main/res"))
     resources.srcDir(rootProject.layout.projectDirectory.dir("app/src/main/assets"))
-    resources.include("values*/strings.xml", "catalog/operators.json", "catalog/resources.json")
+    resources.include("values*/strings*.xml", "catalog/operators.json", "catalog/resources.json")
 }
 
 tasks.processResources {

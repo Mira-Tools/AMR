@@ -137,7 +137,25 @@ class FakeController(private val scope: CoroutineScope, scenario: Scenario, data
     override val password = MutableStateFlow<PasswordRequest?>(null)
     override val importRequest = MutableStateFlow<ImportRequest?>(null)
     override val held = MutableStateFlow<HeldImport?>(null)
+    override val target = MutableStateFlow<org.qaqrevival.amr.work.TargetQuestion?>(null)
+    override fun answerTarget(chosen: Set<Int>) { target.value = null }
     override val usable = MutableStateFlow<UsableImport?>(null)
+    private var replaced = samples.take(2).mapIndexed { i, mod ->
+        org.qaqrevival.amr.library.ReplacedMod("old$i", mod.info.copy(id = "old$i", name = mod.info.name + " v1"), 3_400_000L * (i + 1), mod.info.importedAt)
+    }
+    override suspend fun replacedMods() = replaced
+    override suspend fun restoreReplaced(key: String) {
+        val info = replaced.firstOrNull { it.key == key }?.info ?: return
+        replaced = replaced.filter { it.key != key }
+        mods.update { it + LibraryMod(info) }
+    }
+    override suspend fun deleteReplaced(keys: Collection<String>) { replaced = replaced.filter { it.key !in keys } }
+    override fun setKeepBackups(count: Int) = settings.update { it.copy(keepBackupVersions = count) }
+    private var stopped = false
+    override fun stop() {
+        stopped = true
+        progress.update { it?.copy(stopping = true) }
+    }
     override val redundant: StateFlow<List<LibraryMod>> = mods
         .map { list -> list.filter { it.inUse && !it.kept && it.info.changesNothing } }
         .stateIn(scope, SharingStarted.Eagerly, emptyList())
@@ -239,8 +257,10 @@ class FakeController(private val scope: CoroutineScope, scenario: Scenario, data
     /** Runs a pretend operation of [steps] steps, then [finish]. */
     private fun operate(title: String, steps: Int, message: String, detailed: Boolean = false, finish: () -> Unit = {}) {
         scope.launch {
+            stopped = false
             for (step in 0 until steps) {
-                progress.value = OperationProgress(title, "chararts/char_${100 + step}_sample.ab", step, steps, detailed)
+                if (stopped) break
+                progress.value = OperationProgress(title, "chararts/char_${100 + step}_sample.ab", step, steps, detailed, canStop = true)
                 delay(260)
             }
             finish()

@@ -1,7 +1,27 @@
 package org.qaqrevival.amr.unity.io
 
+/** Why a file could not be used, as far as a user can do something about it. The message holds the technical detail. */
+enum class FormatReason {
+    /** Broken off, damaged or of a kind nothing here reads. */
+    DAMAGED,
+    /** Packed with a key only its maker has. */
+    ENCRYPTED,
+    /** Made for another system than Android or Windows. */
+    PLATFORM,
+    /** Belongs to another version of the game's file, or to another file. */
+    INCOMPATIBLE,
+    /** A skeleton of a Spine version the game does not play. */
+    SPINE,
+    MEMORY,
+    /** A recording in a format the game does not play. */
+    SOUND,
+    /** The game has nothing by this name, or several. */
+    NO_TARGET,
+}
+
 /** Thrown when a Unity file does not have the structure the reader expects. */
-class UnityFormatException(message: String, cause: Throwable? = null) : Exception(message, cause)
+class UnityFormatException(message: String, cause: Throwable? = null, val reason: FormatReason = FormatReason.DAMAGED) :
+    Exception(message, cause)
 
 /** Cursor over a byte array with switchable endianness. */
 class ByteReader(

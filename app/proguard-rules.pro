@@ -3,7 +3,12 @@
 -keep class org.qaqrevival.amr.privileged.PrivilegedService { <init>(...); }
 -keep class org.qaqrevival.amr.privileged.RootServiceHost { <init>(...); }
 
--keep class org.qaqrevival.amr.unity.NativeKernels { *; }
+-keep class org.qaqrevival.amr.unity.NativeKernels { native <methods>; }
+-keep class org.qaqrevival.amr.unity.NativeArchives { native <methods>; }
+# Called from native code by name.
+-keep interface org.qaqrevival.amr.unity.NativeArchives$Listener { *; }
+# The library is always there on a phone. What does its work on a computer stays out of the APK.
+-assumevalues class org.qaqrevival.amr.unity.NativeKernels { boolean getAvailable() return true; }
 
 # Move renamed classes into one flat package.
 -repackageclasses
@@ -15,4 +20,4 @@
 -dontwarn org.apache.commons.compress.**
 -dontwarn org.slf4j.**
 -dontwarn javax.xml.**
--keep class org.tukaani.xz.** { *; }
+-dontwarn org.tukaani.xz.**

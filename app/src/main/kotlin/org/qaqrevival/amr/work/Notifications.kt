@@ -60,7 +60,11 @@ object Notifications {
      */
     fun progress(context: Context, progress: OperationProgress): Notification {
         createChannels(context)
-        val text = progress.step.ifEmpty { context.getString(R.string.progress_working) }
+        val text = if (progress.stopping) context.getString(R.string.stopping) else progress.step.ifEmpty { context.getString(R.string.progress_working) }
+        val stop = if (!progress.canStop || progress.stopping) null else PendingIntent.getBroadcast(
+            context, 8, Intent(context, NotificationActionReceiver::class.java).setAction(NotificationActionReceiver.ACTION_STOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
         if (Build.VERSION.SDK_INT >= 36) {
             val style = Notification.ProgressStyle()
                 .setProgressIndeterminate(progress.total <= 0)
@@ -79,6 +83,7 @@ object Notifications {
                 .setCategory(Notification.CATEGORY_PROGRESS)
                 .setContentIntent(openApp(context))
                 .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+            if (stop != null) builder.addAction(Notification.Action.Builder(null as android.graphics.drawable.Icon?, context.getString(R.string.action_stop), stop).build())
             // Live Updates (promoted ongoing notifications) arrived in Android 16 QPR2.
             if (Build.VERSION.SDK_INT_FULL >= Build.VERSION_CODES_FULL.BAKLAVA_1) {
                 builder.setRequestPromotedOngoing(true)
@@ -96,6 +101,7 @@ object Notifications {
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
             .setContentIntent(openApp(context))
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .apply { if (stop != null) addAction(0, context.getString(R.string.action_stop), stop) }
             .build()
     }
 

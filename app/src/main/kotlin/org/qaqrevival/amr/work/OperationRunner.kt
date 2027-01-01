@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -23,13 +24,16 @@ import org.qaqrevival.amr.R
 import org.qaqrevival.amr.core.AppGraph
 import org.qaqrevival.amr.core.AppRelease
 import org.qaqrevival.amr.core.ArtworkQuality
+import org.qaqrevival.amr.core.ContextTexts
 import org.qaqrevival.amr.core.QualityScope
 import org.qaqrevival.amr.core.formatBytes
+import org.qaqrevival.amr.core.reason
 import org.qaqrevival.amr.engine.GameSession
 import org.qaqrevival.amr.engine.Progress
 import org.qaqrevival.amr.engine.SyncReport
 import org.qaqrevival.amr.engine.UpdateReport
 import org.qaqrevival.amr.game.GameInstalls
+import org.qaqrevival.amr.library.ArchiveVolumes
 import org.qaqrevival.amr.library.ImportItem
 import org.qaqrevival.amr.library.PartRef
 import org.qaqrevival.amr.library.ImportSource
@@ -60,6 +64,10 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
     private val _held = MutableStateFlow<HeldImport?>(null)
     val held: StateFlow<HeldImport?> = _held.asStateFlow()
 
+    private val _target = MutableStateFlow<TargetQuestion?>(null)
+    /** Files of the running import that fit several places in the game. */
+    val target: StateFlow<TargetQuestion?> = _target.asStateFlow()
+
     private val _usable = MutableStateFlow<UsableImport?>(null)
     val usable: StateFlow<UsableImport?> = _usable.asStateFlow()
 
@@ -76,7 +84,24 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
 
     val busy: Boolean get() = _progress.value != null
 
-    private fun t(id: Int, vararg args: Any): String = context.getString(id, *args)
+    /** An import adds to the library again and again; whoever shows the library can take its time. */
+    @Volatile var importing = false
+        private set
+
+    /** The running operation's, when it can be ended before it is through. */
+    @Volatile private var stopper: Stopper? = null
+
+    /** Ends the running operation: an import where it is, anything that writes game files after the current one. */
+    fun stop() {
+        stopHd = true
+        val running = stopper ?: return
+        running.stop()
+        _target.value?.answer?.complete(emptySet())
+        _progress.update { it?.copy(stopping = true) }
+    }
+
+    private val texts = ContextTexts(context)
+    private fun t(id: Int, vararg args: Any): String = texts.get(id, *args)
     private fun q(id: Int, count: Int): String = context.resources.getQuantityString(id, count, count)
 
     private fun startService() {
@@ -92,17 +117,20 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
         if (!reason.isNullOrEmpty()) throw IllegalStateException(t(R.string.upgrade_stopped, reason))
     }
 
-    private suspend fun <T> exclusive(title: String, detailed: Boolean = false, block: suspend (Progress) -> T): T {
+    private suspend fun <T> exclusive(title: String, detailed: Boolean = false, stopper: Stopper? = null, block: suspend (Progress) -> T): T {
         awaitLibrary()
-        return alone(title, detailed, block)
+        return alone(title, detailed, stopper, block)
     }
 
-    private suspend fun <T> alone(title: String, detailed: Boolean, block: suspend (Progress) -> T): T = mutex.withLock {
-        _progress.value = OperationProgress(title, detailed = detailed)
+    private suspend fun <T> alone(title: String, detailed: Boolean, stopper: Stopper? = null, block: suspend (Progress) -> T): T = mutex.withLock {
+        fun shown(progress: OperationProgress) = progress.copy(canStop = stopper != null, stopping = stopper?.requested == true)
+        this.stopper = stopper
+        _progress.value = shown(OperationProgress(title, detailed = detailed))
         startService()
         try {
-            graph.log.measure(title) { block(OperationReporter(title, detailed) { _progress.value = it }) }
+            graph.log.measure(title) { block(OperationReporter(title, detailed) { _progress.value = shown(it) }) }
         } finally {
+            this.stopper = null
             _progress.value = null
         }
     }
@@ -115,8 +143,9 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
 
     private fun failure(title: String, error: Throwable) {
         graph.log.error(title, error, "Operation")
-        _results.tryEmit(OperationResult(title, error.message ?: error.javaClass.simpleName, false))
-        if (!AppVisibility.visible) Notifications.result(context, title, error.message ?: t(R.string.result_failed))
+        val reason = texts.reason(error)
+        _results.tryEmit(OperationResult(title, reason, false))
+        if (!AppVisibility.visible) Notifications.result(context, title, reason)
     }
 
     // ---- choosing --------------------------------------------------------------------------
@@ -149,24 +178,34 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
 
     private suspend fun apply(targets: Set<String>?) {
         val title = t(R.string.op_apply)
+        val stopper = Stopper()
         runCatching {
-            exclusive(title) { progress ->
+            exclusive(title, stopper = stopper) { progress ->
                 val open = selections.take(targets)
                 val session: GameSession
                 val report = try {
                     session = graph.games.session()
                     prepare(session)
                     settle(session, progress)
-                    graph.engine.sync(session, graph.library.chosen(), progress = progress, targets = targets)
+                    graph.engine.sync(session, graph.library.chosen(), progress = progress, targets = targets, stopRequested = { stopper.requested })
                 } catch (e: Throwable) {
                     selections.revert(open)
                     throw e
                 }
                 selections.revert(open.filterKeys { it in report.rejected })
                 _update.value = graph.engine.check(session, graph.library.chosen(), targets = report.targets, previous = _update.value)
+                if (!stopper.requested) tidyBackups(session, report)
                 report
             }
         }.onSuccess { emit(summary(title, it)) }.onFailure { failure(title, it) }
+    }
+
+    /** Once every file is as it should be, originals of versions the game has left behind go, down to the number that is to be kept. */
+    private fun tidyBackups(session: GameSession, report: SyncReport) {
+        if (report.targets != null || !report.ok) return
+        val referenced = graph.engine.appliedState(session.server).bundles.values.mapTo(HashSet()) { it.originalMd5 }
+        val freed = runCatching { graph.backups.prune(session.server, referenced, graph.settings.current.keepBackupVersions) }.getOrDefault(0)
+        if (freed > 0) graph.log.info(t(R.string.log_backups_cleared, formatBytes(freed)))
     }
 
     /** Files imported before the game could be read are cut into their parts now that it can. */
@@ -175,14 +214,17 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
     }
 
     private fun summary(title: String, report: SyncReport): OperationResult {
+        val stopped = t(R.string.quality_stopped)
+        val skipped = report.skipped - stopped
         val parts = buildList {
+            if (stopped in report.skipped) add(stopped)
             if (report.written.isNotEmpty()) add(q(R.plurals.sync_written, report.written.size))
             if (report.restored.isNotEmpty()) add(q(R.plurals.sync_restored, report.restored.size))
             if (report.ok && report.written.isEmpty() && report.restored.isEmpty() && report.skipped.isEmpty()) add(t(R.string.sync_nothing))
-            if (report.skipped.isNotEmpty()) add(q(R.plurals.sync_skipped, report.skipped.size))
+            if (skipped.isNotEmpty()) add(q(R.plurals.sync_skipped, skipped.size))
             if (report.errors.isNotEmpty()) add(q(R.plurals.sync_errors, report.errors.size))
         }
-        return OperationResult(title, parts.joinToString(t(R.string.list_separator)), report.ok, report.errors + report.skipped)
+        return OperationResult(title, parts.joinToString(t(R.string.list_separator)), report.ok, report.errors + skipped)
     }
 
     // ---- updates & repair ------------------------------------------------------------------
@@ -245,21 +287,23 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
     fun repair() {
         scope.launch {
             val title = t(R.string.op_repair)
-            runCatching { exclusive(title) { repairNow(it) } }
+            val stopper = Stopper()
+            runCatching { exclusive(title, stopper = stopper) { repairNow(it, stopper) } }
                 .onSuccess { emit(summary(title, it)) }
                 .onFailure { failure(title, it) }
         }
     }
 
     /** Called under mutex by both the UI and the background worker. */
-    private suspend fun repairNow(progress: Progress): SyncReport {
+    private suspend fun repairNow(progress: Progress, stopper: Stopper): SyncReport {
         val session = graph.games.session(askPermission = false)
         prepare(session)
         settle(session, progress)
         _update.value = null
         Notifications.cancel(context, Notifications.ID_UPDATE)
         return try {
-            graph.engine.sync(session, graph.library.chosen(), progress = progress, repair = true)
+            graph.engine.sync(session, graph.library.chosen(), progress = progress, repair = true, stopRequested = { stopper.requested })
+                .also { if (!stopper.requested) tidyBackups(session, it) }
         } finally {
             // Only publish the post-commit state, even after a partial repair.
             _update.value = graph.engine.check(session, graph.library.chosen())
@@ -271,10 +315,13 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
         awaitLibrary()
         return mutex.withLock {
             val title = t(R.string.op_repair)
-            _progress.value = OperationProgress(title)
+            val stopper = Stopper().also { this.stopper = it }
+            fun shown(it: OperationProgress) = it.copy(canStop = true, stopping = stopper.requested)
+            _progress.value = shown(OperationProgress(title))
             try {
-                graph.log.measure(title) { repairNow(OperationReporter(title, foreground = progress) { _progress.value = it }) }
+                graph.log.measure(title) { repairNow(OperationReporter(title, foreground = { progress(shown(it)) }) { _progress.value = shown(it) }, stopper) }
             } finally {
+                this.stopper = null
                 _progress.value = null
             }
         }
@@ -282,7 +329,7 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
 
     @Volatile private var stopHd = false
 
-    fun stopArtwork() { stopHd = true }
+    fun stopArtwork() = stop()
     fun applyAllArtwork() = updateArtwork(null, true)
     fun setTextureQuality(choice: QualityScope, enabled: Boolean) = updateArtwork(choice, enabled)
 
@@ -293,7 +340,7 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
         scope.launch {
             val title = t(if (choice == null) R.string.quality_all else if (enabled) R.string.quality_on else R.string.quality_off)
             runCatching {
-                exclusive(title, detailed = choice?.logical == null) { progress ->
+                exclusive(title, detailed = choice?.logical == null, stopper = Stopper()) { progress ->
                     stopHd = false
                     if (choice != null) graph.settings.setQuality(choice, enabled)
                     val policy = graph.settings.readQuality()
@@ -427,7 +474,7 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
                 }
                 .onFailure { error ->
                     val reason = if (error is LibrarySpaceException) t(R.string.upgrade_space, formatBytes(error.needed), formatBytes(error.free))
-                        else error.message ?: error.javaClass.simpleName
+                        else texts.reason(error)
                     graph.log.error(title, error, "Operation")
                     emit(OperationResult(title, reason, false))
                     _stopped.value = reason
@@ -504,15 +551,35 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
         }
     }
 
+    /** Versions of the running import that fit several places go to the ones [chosen]; none leaves them out. */
+    fun answerTarget(chosen: Set<Int>) {
+        _target.value?.answer?.complete(chosen)
+    }
+
+    private suspend fun place(question: TargetQuestion): Set<Int> {
+        _target.value = question
+        return try {
+            question.answer.await()
+        } finally {
+            _target.value = null
+        }
+    }
+
     private fun runImport(items: List<ImportItem>, session: String?, answers: Map<Int, String>?) {
         scope.launch {
             val title = t(R.string.op_import)
+            val stopper = Stopper()
             runCatching {
-                exclusive(title, detailed = true) { progress ->
+                exclusive(title, detailed = true, stopper = stopper) { progress ->
+                    importing = true
                     val needsRemote = items.any { it.source is ImportSource.Remote }
                     val game = if (answers != null && answers.isEmpty()) null else runCatching { graph.games.session(askPermission = needsRemote) }.getOrNull()
                     val remote = game?.fs ?: if (needsRemote) graph.games.remote() else null
-                    graph.importer.import(items, remote, game, answers, session, progress, ::review)
+                    try {
+                        graph.importer.import(items, remote, game, answers, session, progress, stopper, ::place, ::review)
+                    } finally {
+                        importing = false
+                    }
                 }
             }.onSuccess { outcome ->
                 if (outcome.locked.isNotEmpty() && outcome.sessionId != null) {
@@ -520,6 +587,7 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
                     return@onSuccess
                 }
                 val message = buildList {
+                    if (outcome.stopped) add(t(R.string.quality_stopped))
                     if (outcome.imported.isNotEmpty()) add(q(R.plurals.import_imported, outcome.imported.size))
                     if (outcome.absent.isNotEmpty()) add(q(R.plurals.import_absent, outcome.absent.size))
                     if (outcome.identical.isNotEmpty()) add(q(R.plurals.import_identical, outcome.identical.size))
@@ -527,7 +595,7 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
                     if (outcome.skipped.isNotEmpty()) add(t(R.string.import_skipped_passwords, outcome.skipped.size))
                     if (outcome.failures.isNotEmpty()) add(q(R.plurals.import_failures, outcome.failures.size))
                 }.joinToString(t(R.string.list_separator)).ifEmpty { t(R.string.import_nothing) }
-                val fine = outcome.imported.isNotEmpty() || (outcome.failures.isEmpty() && (outcome.identical.isNotEmpty() || outcome.skipped.isNotEmpty() || outcome.duplicates.isNotEmpty()))
+                val fine = outcome.stopped || outcome.imported.isNotEmpty() || (outcome.failures.isEmpty() && (outcome.identical.isNotEmpty() || outcome.skipped.isNotEmpty() || outcome.duplicates.isNotEmpty()))
                 emit(OperationResult(title, message, fine, outcome.failures + outcome.absent + outcome.duplicates + outcome.skipped))
                 if (outcome.reapply.isNotEmpty()) applyQueue.request(outcome.reapply)
                 offer(outcome.usable, outcome.imported.size, outcome.absent.size)
@@ -545,14 +613,15 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
                     val user = android.os.Process.myUid() / 100_000
                     val folders = graph.settings.current.scanFolders.toList()
                     val known = graph.library.mods.value.map { it.info.source }.toSet()
+                    val suffixes = listOf(".zip", ".7z", ".rar", ".ab", ".001", ".tar", ".tgz", ".tar.gz", ".tar.xz", ".tar.zst")
                     val results = ArrayList<RemoteEntry>()
                     folders.forEachIndexed { i, folder ->
                         progress.update(folder, i, folders.size)
                         runCatching {
-                            results += fs.find("/storage/emulated/$user/$folder", listOf(".zip", ".7z", ".rar", ".ab"), maxDepth = 3, limit = 500)
+                            results += fs.find("/storage/emulated/$user/$folder", suffixes, maxDepth = 3, limit = 500)
                         }
                     }
-                    results.distinctBy { it.path }.filter { it.name !in known }.sortedByDescending { it.modified }
+                    results.distinctBy { it.path }.filter { !ArchiveVolumes.isLater(it.name) && it.name !in known && ArchiveVolumes.title(listOf(it.name)) !in known }.sortedByDescending { it.modified }
                 }
             }.onSuccess { list ->
                 _found.value = list
@@ -588,7 +657,8 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
             }.getOrNull()
             if (report != null) {
                 if (report.needsRepair && graph.settings.current.autoRepair) {
-                    runCatching { exclusive(t(R.string.op_repair)) { repairNow(it) } }
+                    val stopper = Stopper()
+                    runCatching { exclusive(t(R.string.op_repair), stopper = stopper) { repairNow(it, stopper) } }
                 }
             }
             context.startActivity(intent)

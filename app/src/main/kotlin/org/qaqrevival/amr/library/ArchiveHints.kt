@@ -1,6 +1,5 @@
 package org.qaqrevival.amr.library
 
-import net.lingala.zip4j.ZipFile
 import java.io.File
 import java.io.InputStream
 
@@ -15,13 +14,8 @@ internal object ArchiveHints {
         .map { it.groupValues[1].ifBlank { it.groupValues[2] } }.take(6).toList()
 
     private fun read(input: InputStream, name: String, stem: String): List<String> {
-        val data = ByteArray(MAX_NOTE + 1)
-        var size = 0
-        while (size < data.size) {
-            val n = input.read(data, size, data.size - size)
-            if (n <= 0) break
-            size += n
-        }
+        val data = input.upTo(MAX_NOTE + 1)
+        val size = data.size
         if (size > MAX_NOTE) return emptyList()
         val utf = String(data, 0, size, Charsets.UTF_8)
         val text = when {
@@ -38,32 +32,30 @@ internal object ArchiveHints {
         return emptyList()
     }
 
-    private fun insideZip(file: File): List<String> = buildList {
-        ZipFile(file).use { zip ->
-            zip.comment?.let { addAll(parse(it)) }
+    private fun insideZip(archive: ArchiveInput, stem: String): List<String> = buildList {
+        ZipDirectory.end(archive)?.comment?.let { addAll(parse(ZipDirectory.text(it))) }
+        ZipReader(archive).use { zip ->
             var notes = 0
-            for (header in zip.fileHeaders) {
+            for (entry in zip.entries) {
                 if (size >= 8) break
-                val name = header.fileName.substringAfterLast('/').substringAfterLast('\\')
-                header.fileComment?.let { addAll(parse(it)) }
+                val name = zip.name(entry).substringAfterLast('/').substringAfterLast('\\')
+                entry.comment?.let { addAll(parse(it)) }
                 addAll(parse(name.substringBeforeLast('.')))
-                if (!header.isEncrypted && !header.isDirectory && header.uncompressedSize in 1..MAX_NOTE.toLong() &&
-                    note(name) && notes++ < 8) {
-                    runCatching { zip.getInputStream(header).use { read(it, name, file.nameWithoutExtension) } }
-                        .getOrNull()?.let { addAll(it) }
+                if (!zip.encrypted(entry) && entry.size in 1..MAX_NOTE.toLong() && note(name) && notes++ < 8) {
+                    runCatching { zip.open(entry, null).use { read(it, name, stem) } }.getOrNull()?.let { addAll(it) }
                 }
             }
         }
     }
 
-    fun supplied(file: File, sidecars: List<File>): Sequence<String> = sequence {
-        val stem = file.nameWithoutExtension
+    fun supplied(archive: ArchiveInput, sidecars: List<File>): Sequence<String> = sequence {
+        val stem = archive.name.substringBeforeLast('.')
         yieldAll(parse(stem))
-        if (ArchiveExtractor.typeOf(file) == ArchiveType.ZIP) {
-            yieldAll(runCatching { insideZip(file) }.getOrDefault(emptyList()))
+        if (archive.type == ArchiveType.ZIP) {
+            yieldAll(runCatching { insideZip(archive, stem) }.getOrDefault(emptyList()))
         }
         for (note in sidecars) {
-            if (note == file || note.length() !in 1..MAX_NOTE.toLong()) continue
+            if (note.length() !in 1..MAX_NOTE.toLong()) continue
             yieldAll(runCatching { note.inputStream().use { read(it, note.name, stem) } }.getOrDefault(emptyList()))
         }
     }.distinct().take(8)

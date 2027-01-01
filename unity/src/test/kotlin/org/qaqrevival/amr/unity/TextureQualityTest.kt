@@ -47,7 +47,7 @@ class TextureQualityTest {
         assertNull(BundleMerger.prepareArtwork(bundle, pages.name, listOf(input), codec))
         sourcePixels.argb[563]--
         val patch = BundleMerger.prepareArtwork(bundle, pages.name, listOf(input), codec)!!
-        assertEquals(art.ids, patch.second)
+        assertEquals(art.ids, patch.textures)
     }
 
     @Test
@@ -103,7 +103,7 @@ class TextureQualityTest {
         val failures = mutableListOf<String>()
         val remaining = BundleMerger.prepareArtwork(base, layout.name, listOf(wrong, inputs.first()), codec) { key, _ -> failures += key }
         assertEquals(listOf(expected[1]), failures)
-        assertEquals(pages.getValue(expected[0]).single().ids, remaining!!.second)
+        assertEquals(pages.getValue(expected[0]).single().ids, remaining!!.textures)
     }
 
     @Test

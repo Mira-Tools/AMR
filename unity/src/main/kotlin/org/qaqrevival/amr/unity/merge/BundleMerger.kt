@@ -16,6 +16,7 @@ import org.qaqrevival.amr.unity.bundle.BundleNode
 import org.qaqrevival.amr.unity.bundle.BundleOutput
 import org.qaqrevival.amr.unity.bundle.StreamRange
 import org.qaqrevival.amr.unity.compress.CompressionType
+import org.qaqrevival.amr.unity.io.FormatReason
 import org.qaqrevival.amr.unity.io.UnityFormatException
 import org.qaqrevival.amr.unity.serialized.ByteRegion
 import org.qaqrevival.amr.unity.serialized.FileIdentifier
@@ -129,7 +130,7 @@ object BundleMerger {
 
     private fun crossPlatform(base: SerializedFile, mod: SerializedFile): Boolean {
         if (base.targetPlatform != 13 || mod.targetPlatform == 13) return false
-        if (mod.targetPlatform !in setOf(5, 19)) throw UnityFormatException("Unsupported platform ${mod.targetPlatform}")
+        if (mod.targetPlatform !in setOf(5, 19)) throw UnityFormatException("Unsupported platform ${mod.targetPlatform}", reason = FormatReason.PLATFORM)
         return true
     }
 
@@ -151,7 +152,7 @@ object BundleMerger {
             val bundle = layer.open()
             val pairs = pairFiles(base, bundle)
             if (layer.parts != null && (pairs.size != 1 || base.serializedNodes.size != 1 || bundle.serializedNodes.size != 1)) {
-                throw UnityFormatException("Incompatible part bundle layout")
+                throw UnityFormatException("Incompatible part bundle layout", reason = FormatReason.INCOMPATIBLE)
             }
             if (pairs.isEmpty()) {
                 warnings += "no-matching-file"
@@ -265,33 +266,41 @@ object BundleMerger {
     fun prepareArtwork(
         base: BundleFile, logical: String, inputs: List<LooseArtwork.Input>, codec: TextureCodec,
         rejected: ((String, Exception) -> Unit)? = null,
-    ): Pair<ByteArray, Set<Long>>? {
+    ): LooseArtwork.Prepared? {
         val node = base.serializedNodes.singleOrNull() ?: throw UnityFormatException("Expected one serialized file")
         val file = SerializedFile.view(node.data)
         val resources = base.resourceMap()
         val pages = Pages(file, resources)
-        if (file.targetPlatform != 13 || logical.lowercase() != pages.name) throw UnityFormatException("Unexpected Android artwork bundle")
+        if (file.targetPlatform != 13 || logical.lowercase() != pages.name) throw UnityFormatException("Unexpected Android artwork bundle", reason = FormatReason.INCOMPATIBLE)
         val target = Target(node, file, resources)
         val budget = TextureBudget()
-        val keys = LooseArtwork.keys(pages)
         val claimed = mutableSetOf<Long>()
+        // Several sprites of one sheet are laid into it one after another.
+        val sheets = HashMap<Long, Surface>()
+        var transferable = true
         for (input in inputs.sortedBy { it.key }) {
             val page: Page
             val surface: Surface
             try {
-                page = keys[input.key]?.singleOrNull() ?: throw UnityFormatException("Missing or ambiguous texture ${input.key}")
-                if (page.ids.any { !claimed.add(it) }) throw UnityFormatException("Shared texture ${input.key}")
-                surface = LooseArtwork.prepare(pages, page, input, codec) ?: continue
-                budget.reserve(surface.data.size * (if (page.mask == null) 4 else 5))
+                val (found, region) = LooseArtwork.locate(pages, file, input)
+                page = found
+                val sheet = sheets[page.id]?.takeIf { region != null }
+                if (sheet == null && page.ids.any { !claimed.add(it) }) throw UnityFormatException("Shared texture ${input.key}", reason = FormatReason.INCOMPATIBLE)
+                surface = LooseArtwork.prepare(pages, page, input, codec, region, sheet) ?: continue
+                if (region != null) sheets[page.id] = surface
+                if (sheet == null) budget.reserve(surface.data.size * (if (page.mask == null) 4 else 5))
             } catch (e: Exception) {
                 if (rejected == null || e is java.util.concurrent.CancellationException) throw e
                 rejected(input.key, e)
                 continue
             }
-            target.install(page, surface)
+            // The mask of a page others use as well stays the game's; only the colours are new.
+            val shared = page.mask != null && page.mask in pages.shared
+            if (shared) transferable = false
+            target.install(page, surface, colourOnly = shared)
         }
         if (!target.changed) return null
-        return pack(base, listOf(target), CompressionType.LZ4).toByteArray() to target.touched
+        return LooseArtwork.Prepared(pack(base, listOf(target), CompressionType.LZ4).toByteArray(), target.touched, transferable)
     }
 
     /**
@@ -568,7 +577,7 @@ object BundleMerger {
     private class TextureBudget {
         var remaining = minOf(96L * 1024 * 1024, Runtime.getRuntime().maxMemory() / 6)
         fun reserve(bytes: Int) {
-            if (bytes > remaining) throw UnityFormatException("Texture conversion exceeds memory budget")
+            if (bytes > remaining) throw UnityFormatException("Texture conversion exceeds memory budget", reason = FormatReason.MEMORY)
             remaining -= bytes
         }
     }
@@ -680,9 +689,9 @@ object BundleMerger {
             return TextureData(id, value.string("m_Name"), value.int("m_Width"), value.int("m_Height"), value.int("m_TextureFormat"), data)
         }
 
-        fun install(page: Page, surface: Surface) {
+        fun install(page: Page, surface: Surface, colourOnly: Boolean = false) {
             installTexture(page.id, surface, false, page.mask != null)
-            page.mask?.let { installTexture(it, surface, true, true) }
+            if (!colourOnly) page.mask?.let { installTexture(it, surface, true, true) }
         }
 
         private fun installTexture(id: Long, surface: Surface, mask: Boolean, split: Boolean) {

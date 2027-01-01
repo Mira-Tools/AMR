@@ -3,8 +3,12 @@ package org.qaqrevival.amr.work
 /**
  * @param detailed long work (an import) that gets a dialog of its own, which can be put away
  *   while the work goes on.
+ * @param canStop the user can end it; [stopping] once that was asked for.
  */
-data class OperationProgress(val title: String, val step: String = "", val done: Int = 0, val total: Int = 0, val detailed: Boolean = false) {
+data class OperationProgress(
+    val title: String, val step: String = "", val done: Int = 0, val total: Int = 0, val detailed: Boolean = false,
+    val canStop: Boolean = false, val stopping: Boolean = false,
+) {
     val fraction: Float get() = if (total <= 0) 0f else (done.toFloat() / total).coerceIn(0f, 1f)
     val percent: Int get() = (fraction * 100).toInt()
 }
@@ -38,6 +42,17 @@ class HeldImport(
         if (answers.size != comparisons.size || answers.any { it == null }) return false
         return decision.complete(comparisons.indices.associate { comparisons[it].id to checkNotNull(answers[it]) })
     }
+}
+
+/**
+ * Files of an import that fit several places in the game, until the user says which.
+ *
+ * @param options game files, as `audio/…/voice_cn/char_002_amiya.ab`.
+ * @param several more than one can be taken, as with the languages of a voice.
+ * @param own there is a place the file was made for, which it keeps when none is taken.
+ */
+class TargetQuestion(val files: List<String>, val options: List<String>, val several: Boolean, val own: Boolean = false) {
+    internal val answer = kotlinx.coroutines.CompletableDeferred<Set<Int>>()
 }
 
 /** Versions an import brought that are not in use yet, until the user says whether to use them all. */

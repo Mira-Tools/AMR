@@ -5,6 +5,7 @@ import org.qaqrevival.amr.unity.assets.AssetBundleInfo
 import org.qaqrevival.amr.unity.assets.ClassId
 import org.qaqrevival.amr.unity.assets.ParsedObject
 import org.qaqrevival.amr.unity.bundle.BundleFile
+import org.qaqrevival.amr.unity.io.FormatReason
 import org.qaqrevival.amr.unity.io.UnityFormatException
 import org.qaqrevival.amr.unity.serialized.SerializedFile
 import org.qaqrevival.amr.unity.serialized.SerializedType
@@ -49,7 +50,7 @@ class BundleParts private constructor(
         base: BundleParts, original: SerializedFile, mod: SerializedFile, keys: Set<String>, delta: Set<Long>,
     ): Set<Long> {
         fun checkPart(ok: Boolean, why: String) {
-            if (!ok) throw UnityFormatException("Incompatible part ($why)")
+            if (!ok) throw UnityFormatException("Incompatible part ($why)", reason = FormatReason.INCOMPATIBLE)
         }
         checkPart(name.isNotBlank() && name == base.name, "bundle")
         checkPart(original.targetPlatform == mod.targetPlatform && mod.targetPlatform == 13, "platform")
@@ -60,8 +61,8 @@ class BundleParts private constructor(
         val changed = linkedSetOf<Long>()
         val allowed = hashSetOf<Long>()
         for (key in keys) {
-            val source = objects[key] ?: throw UnityFormatException("Missing mod part $key")
-            val target = base.objects[key] ?: throw UnityFormatException("Missing game part $key")
+            val source = objects[key] ?: throw UnityFormatException("Missing mod part $key", reason = FormatReason.INCOMPATIBLE)
+            val target = base.objects[key] ?: throw UnityFormatException("Missing game part $key", reason = FormatReason.INCOMPATIBLE)
             // A mod made for another version of the game may list assets of the part this one does not have.
             checkPart(paths.getValue(key).any { it in base.paths.getValue(key) }, key)
             val ids = source.intersect(delta)
@@ -84,7 +85,9 @@ class BundleParts private constructor(
             before[id]?.let { dst ->
                 checkPart(src.classId == dst.classId && type != null && type.becomes(original.typeOf(dst)), "$id / type")
                 // No change of object identity under a recycled path ID.
-                checkPart(a.name == ParsedObject(original, dst).name, "$id / name")
+                // A skeleton saved as JSON goes without the ending that marks a binary one.
+                val name = ParsedObject(original, dst).name
+                checkPart(a.name == name || src.classId == ClassId.TEXT_ASSET && a.name.removeSuffix(".skel") == name.removeSuffix(".skel"), "$id / name")
             }
             val refs = mutableListOf<Pair<Int, Long>>()
             TypeTreeValues.collectPointers(tree.root, a.value, refs)

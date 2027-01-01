@@ -1,5 +1,6 @@
 package org.qaqrevival.amr.unity.spine
 
+import org.qaqrevival.amr.unity.io.FormatReason
 import org.qaqrevival.amr.unity.io.UnityFormatException
 import org.qaqrevival.amr.unity.serialized.ByteRegion
 
@@ -38,10 +39,10 @@ internal object SkeletonVersion {
         val target = header(original) ?: return null
         val source = header(script)
         if (source == null)
-            throw UnityFormatException("Incompatible Spine format for game version ${target.version}")
+            throw UnityFormatException("Incompatible Spine format for game version ${target.version}", reason = FormatReason.SPINE)
         if (source.version == target.version) return null
         if (!supported(target.version) || !supported(source.version))
-            throw UnityFormatException("Unsupported Spine conversion ${source.version} -> ${target.version}")
+            throw UnityFormatException("Unsupported Spine conversion ${source.version} -> ${target.version}", reason = FormatReason.SPINE)
 
         fun validate(region: ByteRegion, header: Header) {
             if (header.json) SkeletonJson(null).read(String(region.bytes, region.offset, region.size, Charsets.UTF_8))
@@ -51,7 +52,7 @@ internal object SkeletonVersion {
             validate(script, source)
             if (target.version.startsWith("4.")) validate(original, target)
         } catch (e: Exception) {
-            throw UnityFormatException("Incompatible Spine ${source.version} -> ${target.version}", e)
+            throw UnityFormatException("Incompatible Spine ${source.version} -> ${target.version}", e, FormatReason.SPINE)
         }
         // A .skel may contain JSON even when its counterpart is binary. Keep
         // the Mod's encoding and write the game version in that encoding.

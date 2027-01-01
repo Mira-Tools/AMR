@@ -270,7 +270,7 @@ class ModLibrary private constructor(folder: Lazy<File>, private val choicesFile
             check(old.layerKey == layer && old.id != next.id && !next.inUse)
             check(old.info.slots.size == 1 && old.info.slots == next.info.slots && fileOf(next.info).isFile)
             val source = folders.getValue(old.id)
-            val archived = File(root.parentFile, "replaced-mods/$replacement")
+            val archived = File(replacedRoot, replacement)
             archived.parentFile?.mkdirs()
             check(!archived.exists() && source.renameTo(archived)) { "Cannot archive ${old.info.name}" }
             val updated = _mods.value.filterNot { it.id == old.id }.map {
@@ -290,6 +290,38 @@ class ModLibrary private constructor(folder: Lazy<File>, private val choicesFile
             clearEmpty(source)
             audit?.info("${old.info.name} → ${next.info.name}\n$archived", "Import")
             old.inUse
+        }
+    }
+
+    private val replacedRoot get() = File(root.parentFile, "replaced-mods")
+
+    /** Versions [archiveReplaced] put away, the latest first. */
+    suspend fun replaced(): List<ReplacedMod> = withContext(Dispatchers.IO) {
+        replacedRoot.listFiles().orEmpty().mapNotNull { dir ->
+            val record = File(dir, Shelf.RECORD)
+            read(dir)?.let { info ->
+                ReplacedMod(dir.name, associations.attach(info), dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }, maxOf(dir.lastModified(), record.lastModified()))
+            }
+        }.sortedByDescending { it.replacedAt }
+    }
+
+    /** Lists a replaced version again, beside the one that took its place. Nothing is used differently. */
+    suspend fun restoreReplaced(key: String): ModInfo = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val source = File(replacedRoot, key)
+            check(source.parentFile == replacedRoot)
+            val info = checkNotNull(read(source)) { "Unreadable record $source" }
+            check(get(info.id) == null) { "Version ${info.id} is still there" }
+            folders[info.id] = place(source, info)
+            publish(currentInfos() + associations.attach(info))
+            audit?.info("${info.name}\n${folders[info.id]}", "MOD")
+            info
+        }
+    }
+
+    suspend fun deleteReplaced(keys: Collection<String>) = withContext(Dispatchers.IO) {
+        for (key in keys) File(replacedRoot, key).takeIf { it.parentFile == replacedRoot }?.let { dir ->
+            if (dir.deleteRecursively()) audit?.info("${labels?.getString(R.string.op_delete)} · $dir", "MOD")
         }
     }
 

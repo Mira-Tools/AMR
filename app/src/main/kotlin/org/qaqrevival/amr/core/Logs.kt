@@ -170,7 +170,8 @@ class OperationLog(
     }
 
     fun export(filter: LogFilter, output: Writer) {
-        visit(filter) { output.appendLine(it.detail()).appendLine(); true }
+        // Shown in full on the phone. A file is made to be passed on, and the passwords are not part of that.
+        visit(filter) { output.appendLine(mask(it.detail())).appendLine(); true }
     }
 
     @Synchronized
@@ -183,5 +184,9 @@ class OperationLog(
         const val DAY = 86_400_000L
         val secret = Regex("""(?i)(\b(?:password|passwd|pwd|authorization|access_token|token)|密码|密碼)(["']?\s*[:=：]\s*)[^\r\n]*""")
         fun redact(message: String) = secret.replace(message) { it.groupValues[1] + it.groupValues[2] + "***" }
+
+        /** Also as [archive] writes it, and as names of archives and notes in Chinese give it away. */
+        val shown = Regex("""(?i)(\b(?:password|passwd|passcode|pwd)|密\s*[码碼]|解[压壓](?:密)?[码碼]|口令)([\s_:=：·为為是\-]*)[^\r\n/]*""")
+        fun mask(message: String) = shown.replace(message) { it.groupValues[1] + it.groupValues[2] + "***" }
     }
 }

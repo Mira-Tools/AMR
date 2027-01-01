@@ -420,7 +420,7 @@ object Shots {
             snap("home-check-ring")
             tap(382, 26)
         },
-        Shot("home-busy", prepare = { it.progress.value = OperationProgress("应用 MOD", "skinpack/char_103_angel.ab", 2, 5) }),
+        Shot("home-busy", prepare = { it.progress.value = OperationProgress("应用 MOD", "skinpack/char_103_angel.ab", 2, 5, canStop = true) }),
         Shot("operators", tab = MainTab.OPERATORS),
         Shot("operators-return", tab = MainTab.OPERATORS) {
             tap(130, 136) // All, so the list is long enough to recycle rows.
@@ -658,10 +658,16 @@ object Shots {
         Shot("password", prepare = { it.password.value = PasswordRequest("session", listOf(LockedArchive(0, "加密的压缩包.7z")), 0) }),
         Shot("password-batch", prepare = { it.password.value = PasswordRequest("session", List(12) { n -> LockedArchive(n, "收藏 / 立绘 ${n + 1}.zip", n == 1) }, 118) }),
         Shot("import-name", prepare = { it.pickImport(folder = true) }),
-        Shot("import-progress", prepare = { it.progress.value = OperationProgress("导入 MOD", "skinpack/char_002_amiya.ab", 128, 2140, detailed = true) }),
+        Shot("import-progress", prepare = { it.progress.value = OperationProgress("导入 MOD", "skinpack/char_002_amiya.ab", 128, 2140, detailed = true, canStop = true) }),
+        Shot("import-stopping", prepare = { it.progress.value = OperationProgress("导入 MOD", "skinpack/char_002_amiya.ab", 128, 2140, detailed = true, canStop = true, stopping = true) }),
+        Shot("question-target", prepare = { it.target.value = org.qaqrevival.amr.work.TargetQuestion(listOf("btn_battle.png"),
+            listOf("arts/ui/hometheme/[uc]tm_arcade_1.ab", "arts/ui/hometheme/[uc]tm_mainline_1.ab"), several = false) }),
+        Shot("question-languages", prepare = { it.target.value = org.qaqrevival.amr.work.TargetQuestion(listOf("char_002_amiya.ab"),
+            listOf("audio/sound_beta_2/voice/char_002_amiya.ab", "audio/sound_beta_2/voice_cn/char_002_amiya.ab"), several = true) }),
         Shot("import-progress-hidden", prepare = { it.progress.value = OperationProgress("导入 MOD", "skinpack/char_002_amiya.ab", 128, 2140, detailed = true) }) { tap(205, 840) },
         Shot("import-names", prepare = { it.importFound(SampleData.found.map { f -> f.path }) }),
         Shot("imports", routes = listOf(Route.Imports)),
+        Shot("imports-replaced", routes = listOf(Route.Imports)) { scroll(2400) },
         Shot("home-upgrade-stopped", prepare = { it.upgradeStopped.value = "可用空间不足" }),
         Shot("question-usable", prepare = { it.askUsable(6) }) { tap(325, 26) },
         Shot("settings-library-backup", tab = MainTab.SETTINGS) {

@@ -34,6 +34,9 @@ interface GameFs {
     /** Files under [root] that [owner] does not own; none where owners cannot be told. */
     fun strangers(root: String, owner: Int, limit: Int = 100_000): List<RemoteEntry> = emptyList()
     fun <T> read(path: String, block: (InputStream) -> T): T
+
+    /** The open file itself, for reading in any order; null where only a stream can be had. */
+    fun descriptor(path: String): ParcelFileDescriptor? = null
 }
 
 /** Client side of [IPrivilegedService]. Data moves through file descriptors, not the binder. */
@@ -76,6 +79,8 @@ class RemoteFs(private val service: IPrivilegedService) : GameFs {
         val pfd = call { service.openRead(path) } ?: throw IOException("Cannot read $path")
         return ParcelFileDescriptor.AutoCloseInputStream(pfd).use(block)
     }
+
+    override fun descriptor(path: String): ParcelFileDescriptor? = call { service.openRead(path) }
 
     override fun readBytes(path: String): ByteArray {
         val pfd = call { service.openRead(path) } ?: throw IOException("Cannot read $path")

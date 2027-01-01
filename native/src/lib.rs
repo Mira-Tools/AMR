@@ -4,6 +4,7 @@ use jni_sys::{jboolean, jbyteArray, jint, jintArray, jobject, JNIEnv, JNI_ABORT}
 use std::ptr::null_mut;
 use std::slice;
 
+mod archive;
 mod encode;
 
 fn length(input: &[u8], at: &mut usize, nibble: u8) -> Option<usize> {

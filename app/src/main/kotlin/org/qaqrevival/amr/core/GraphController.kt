@@ -97,7 +97,15 @@ class GraphController(private val graph: AppGraph) : AmrController {
     override val settings: StateFlow<AppSettings> get() = graph.settings.settings
     override val game: StateFlow<GameStatus> get() = graph.games.status
     override val access: StateFlow<AccessState> get() = graph.access.state
-    override val mods: StateFlow<List<LibraryMod>> get() = graph.library.mods
+    /** The library as it is, but at most twice a second while an import of hundreds of files keeps adding to it. */
+    override val mods: StateFlow<List<LibraryMod>> = MutableStateFlow(graph.library.mods.value).also { shown ->
+        scope.launch {
+            graph.library.mods.collect {
+                shown.value = it
+                if (graph.operations.importing) kotlinx.coroutines.delay(500)
+            }
+        }
+    }
     override val libraryLoaded: StateFlow<Boolean> get() = graph.library.loaded
     override val upgradeStopped: StateFlow<String?> get() = graph.operations.stopped
     override fun upgradeLibrary() = graph.operations.upgradeLibrary()
@@ -127,6 +135,7 @@ class GraphController(private val graph: AppGraph) : AmrController {
         .stateIn(scope, SharingStarted.Eagerly, AppliedState())
 
     override val held: StateFlow<HeldImport?> get() = graph.operations.held
+    override val target get() = graph.operations.target
     override val usable: StateFlow<UsableImport?> get() = graph.operations.usable
     override val redundant: StateFlow<List<LibraryMod>> = graph.library.mods
         .map { mods -> mods.filter { it.inUse && !it.kept && it.info.changesNothing } }
@@ -514,6 +523,7 @@ class GraphController(private val graph: AppGraph) : AmrController {
     override fun setTextureQuality(scope: QualityScope, enabled: Boolean) = graph.operations.setTextureQuality(scope, enabled)
     override fun applyAllArtwork() = graph.operations.applyAllArtwork()
     override fun stopArtwork() = graph.operations.stopArtwork()
+    override fun stop() = graph.operations.stop()
 
     override fun pickImport(folder: Boolean) {
         host?.pickImport(folder)
@@ -530,7 +540,7 @@ class GraphController(private val graph: AppGraph) : AmrController {
     fun offerImport(sources: List<ImportSource>) {
         if (sources.isEmpty()) return
         scope.launch {
-            val named = withContext(Dispatchers.IO) { sources.map(graph.importer::named) }
+            val named = withContext(Dispatchers.IO) { graph.importer.joined(sources.map(graph.importer::named)) }
             pendingImport = named
             _importRequest.value = ImportRequest(named.map { it.name }, named.map(ModImporter::defaultTitle))
         }
@@ -550,6 +560,13 @@ class GraphController(private val graph: AppGraph) : AmrController {
     override fun answerHeld(import: Boolean) = graph.operations.answerHeld(import)
 
     override fun answerUsable(use: Boolean) = graph.operations.answerUsable(use)
+    override fun answerTarget(chosen: Set<Int>) = graph.operations.answerTarget(chosen)
+
+    override suspend fun replacedMods() = graph.library.replaced()
+    override suspend fun restoreReplaced(key: String) {
+        runCatching { graph.library.restoreReplaced(key) }.onFailure { graph.log.error(key, it, "MOD") }
+    }
+    override suspend fun deleteReplaced(keys: Collection<String>) = graph.library.deleteReplaced(keys)
 
     override fun keep(ids: Collection<String>) {
         if (ids.isNotEmpty()) scope.launch { graph.library.keep(ids) }
@@ -645,6 +662,7 @@ class GraphController(private val graph: AppGraph) : AmrController {
     override fun setGlass(value: Boolean) { scope.launch { graph.settings.setGlass(value) } }
     override fun setOnlineImages(value: Boolean) { scope.launch { graph.settings.setOnlineImages(value) } }
     override fun setRepeatAnimations(value: Boolean) { scope.launch { graph.settings.setRepeatAnimations(value) } }
+    override fun setKeepBackups(count: Int) { scope.launch { graph.settings.setKeepBackups(count) } }
     override fun setScanFolders(folders: Set<String>) { scope.launch { graph.settings.setScanFolders(folders) } }
 
     override fun setLanguage(language: AppLanguage) {

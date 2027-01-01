@@ -175,6 +175,13 @@ fun SettingsPage() {
                         enabled = !busy,
                         onClick = { clearBackups = true },
                     )
+                    val keeps = listOf(0, 1, 2, 3, 5)
+                    Dropdown(
+                        title = stringResource(R.string.settings_keep_backups),
+                        summary = stringResource(R.string.settings_keep_backups_summary),
+                        items = keeps.map { it.toString() },
+                        selected = keeps.indexOf(settings.keepBackupVersions).coerceAtLeast(0),
+                    ) { amr.setKeepBackups(keeps[it]) }
                     // Only there after an older library was converted, until it is deleted.
                     if (librarySize > 0) ArrowPreference(
                         title = stringResource(R.string.library_backup),

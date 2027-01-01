@@ -65,21 +65,37 @@ data class BackupEntry(
 @Serializable
 private data class BackupIndex(val entries: List<BackupEntry> = emptyList())
 
-/** Pristine copies of game bundles, stored by md5. */
+/**
+ * Pristine copies of game bundles, stored by md5. What is added goes to the end of a list of its
+ * own, one line each, and into the index with the next [prune]; a run over a thousand bundles does
+ * not write the whole index a thousand times, and one that is cut short has still noted them all.
+ */
 class BackupStore(private val root: File) {
     constructor(context: Context) : this(File(context.getExternalFilesDir(null) ?: context.filesDir, "backups"))
 
     private fun dir(server: GameServer) = File(root, server.packageName)
     private fun indexFile(server: GameServer) = File(dir(server), "index.json")
+    private fun addedFile(server: GameServer) = File(dir(server), "index.added")
     fun fileOf(server: GameServer, md5: String) = File(dir(server), "$md5.bin")
 
-    fun entries(server: GameServer): List<BackupEntry> = runCatching {
-        AppJson.decodeFromString(BackupIndex.serializer(), indexFile(server).readText()).entries
-    }.getOrDefault(emptyList())
+    private val known = HashMap<GameServer, LinkedHashMap<String, BackupEntry>>()
 
-    private fun write(server: GameServer, entries: List<BackupEntry>) {
-        indexFile(server).writeTextAtomically(AppJson.encodeToString(BackupIndex.serializer(), BackupIndex(entries)))
+    private fun load(server: GameServer): LinkedHashMap<String, BackupEntry> = known.getOrPut(server) {
+        val index = indexFile(server)
+        val saved = if (!index.isFile) emptyList() else runCatching {
+            AppJson.decodeFromString(BackupIndex.serializer(), index.readText()).entries
+        }.getOrElse {
+            // The copies themselves are still found by their md5 where a record names it.
+            index.renameTo(File(dir(server), "index.damaged"))
+            emptyList()
+        }
+        val added = runCatching { addedFile(server).readLines() }.getOrDefault(emptyList())
+            .mapNotNull { line -> runCatching { AppJson.decodeFromString(BackupEntry.serializer(), line) }.getOrNull() }
+        LinkedHashMap<String, BackupEntry>().apply { for (entry in saved + added) { remove(entry.md5); put(entry.md5, entry) } }
     }
+
+    @Synchronized
+    fun entries(server: GameServer): List<BackupEntry> = load(server).values.toList()
 
     fun has(server: GameServer, md5: String): Boolean = fileOf(server, md5).isFile
 
@@ -96,30 +112,34 @@ class BackupStore(private val root: File) {
         if (!file.isFile || file.length() != bytes.size.toLong() || Hashes.file("MD5", file) != md5) {
             file.writeAtomically(bytes)
         }
-        val entries = entries(server).filter { it.md5 != md5 } +
-            BackupEntry(md5, logical, physical, bytes.size.toLong(), versionId, System.currentTimeMillis(), revision)
-        write(server, entries)
+        val entry = BackupEntry(md5, logical, physical, bytes.size.toLong(), versionId, System.currentTimeMillis(), revision)
+        val entries = load(server)
+        entries.remove(md5)
+        entries[md5] = entry
+        addedFile(server).appendText(AppJson.encodeToString(BackupEntry.serializer(), entry) + "\n")
     }
 
-    /** Keeps [referenced] and the newest [keep] copies of every bundle; deletes the rest. */
+    /** Keeps [referenced] and the newest [keep] copies of every bundle; deletes the rest and what no list names. */
     @Synchronized
     fun prune(server: GameServer, referenced: Set<String>, keep: Int): Long {
-        val entries = entries(server)
-        val survivors = entries.groupBy { it.logical.lowercase() }.flatMap { (_, list) ->
-            val sorted = list.sortedByDescending { it.savedAt }
-            sorted.filterIndexed { index, entry -> index < keep || entry.md5 in referenced }
+        val entries = load(server)
+        val survivors = entries.values.groupBy { it.logical.lowercase() }.flatMap { (_, list) ->
+            list.sortedByDescending { it.savedAt }.filterIndexed { index, entry -> index < keep || entry.md5 in referenced }
         }
+        val wanted = survivors.mapTo(HashSet(referenced)) { it.md5 }
         var freed = 0L
-        for (entry in entries - survivors.toSet()) {
-            val file = fileOf(server, entry.md5)
-            freed += file.length()
-            file.delete()
+        for (file in dir(server).listFiles().orEmpty()) {
+            val unfinished = file.name.endsWith(".bin.tmp")
+            if (!unfinished && (!file.name.endsWith(".bin") || file.name.removeSuffix(".bin") in wanted)) continue
+            val size = file.length()
+            if (file.delete()) freed += size
         }
-        write(server, survivors)
+        if (entries.size == survivors.size && !addedFile(server).isFile) return freed
+        indexFile(server).writeTextAtomically(AppJson.encodeToString(BackupIndex.serializer(), BackupIndex(survivors)))
+        addedFile(server).delete()
+        known[server] = survivors.associateByTo(LinkedHashMap()) { it.md5 }
         return freed
     }
 
     fun totalSize(server: GameServer): Long = dir(server).listFiles()?.filter { it.name.endsWith(".bin") }?.sumOf { it.length() } ?: 0L
-
-    fun clear(server: GameServer, referenced: Set<String>) = prune(server, referenced, 0)
 }

@@ -196,6 +196,9 @@ tasks.withType<Test>().configureEach {
     providers.gradleProperty("amr.android").orNull?.let { systemProperty("amr.android", it) }
     providers.gradleProperty("amr.cuts").orNull?.let { systemProperty("amr.cuts", it) }
     providers.gradleProperty("amr.large").orNull?.let { systemProperty("amr.large", it) }
+    providers.gradleProperty("amr.samples").orNull?.let { systemProperty("amr.samples", it) }
+    // The host build of `native`: cargo build --release, then -Pamr.nativeTest=<path of the library>.
+    providers.gradleProperty("amr.nativeTest").orNull?.let { systemProperty("amr.nativeTest", it) }
     maxHeapSize = providers.gradleProperty("amr.heap").orNull ?: "2g"
 }
 
@@ -234,10 +237,10 @@ dependencies {
     implementation(libs.libsu.core)
     implementation(libs.libsu.service)
 
-    implementation(libs.zip4j)
     implementation(libs.commons.compress)
     implementation(libs.xz)
     implementation(libs.junrar)
 
     testImplementation(libs.junit)
+    testImplementation(libs.zip4j)
 }

@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="action_stop">Stop</string>
+    <string name="stopping">Finishing the current file…</string>
+    <string name="cause_damaged">The file is damaged or incomplete. Download it again.</string>
+    <string name="cause_encrypted">The file is locked by its maker and cannot be opened. Ask for an unlocked one.</string>
+    <string name="cause_platform">This was made for another system. Only Android and Windows files can be used.</string>
+    <string name="cause_incompatible">It does not fit the game as it is now. Refresh the mod, or look for a newer version.</string>
+    <string name="cause_spine">The game cannot play this skeleton. Export it from Spine 3.8.</string>
+    <string name="cause_sound">The game cannot play this sound. Convert it to WAV, OGG or MP3.</string>
+    <string name="cause_memory">Not enough memory. Close previews and other apps, then try again.</string>
+    <string name="cause_no_target">The game has nothing by this name. Check the file name.</string>
+    <string name="cause_space">Not enough storage. Free some space and try again.</string>
+    <string name="cause_access">The connection to the game files was lost. Open Connection and permission and connect again.</string>
+    <string name="extract_space">Not enough storage. %1$s more is needed.</string>
+    <string name="extract_missing_volume">%1$s is missing. Pick all volumes of the archive together.</string>
+    <string name="extract_unsupported">The archive uses a compression method that is not supported. Extract it first and import the folder.</string>
+    <string name="extract_damaged">The archive is damaged or incomplete. Download it again.</string>
+    <string name="import_original_missing">The game\'s own %1$s is not on this phone. Download it in the game first.</string>
+    <string name="import_ambiguous">Many things in the game are called %1$s. Put the file in a folder named after the one it is for, such as %2$s.</string>
+    <string name="import_left_out">Left out</string>
+    <string name="import_no_skeleton">The .skel or .json that belongs to %1$s.atlas is missing</string>
+    <string name="import_no_page">The atlas needs the picture %1$s</string>
+    <string name="import_no_sound">The game has no sound called %1$s</string>
+    <string name="import_no_operator">Cannot tell whose voice %1$s is. Put the files in a folder named after the operator.</string>
+    <string name="target_title">Where should this go?</string>
+    <string name="target_summary">%1$s fits several places in the game.</string>
+    <string name="target_languages_title">For which language?</string>
+    <string name="target_languages_summary">The voice lines can replace each language that is on this phone.</string>
+    <string name="target_skip">Leave out</string>
+    <string name="target_keep">Keep as it is</string>
+    <string name="replaced_title">Replaced versions</string>
+    <string name="replaced_hint">Kept when a new version took their place</string>
+    <string name="replaced_restore">Put back</string>
+    <string name="replaced_delete_all">Delete all</string>
+    <string name="replaced_delete_message">Frees %1$s. This cannot be undone.</string>
+    <string name="replaced_restored">%1$s is back in the library</string>
+    <string name="settings_keep_backups">Older originals to keep</string>
+    <string name="settings_keep_backups_summary">Per file, after a game update</string>
+    <plurals name="replaced_delete_title">
+        <item quantity="one">Delete this version?</item>
+        <item quantity="other">Delete %1$d versions?</item>
+    </plurals>
+</resources>

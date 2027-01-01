@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="action_stop">停止</string>
+    <string name="stopping">正在完成目前檔案…</string>
+    <string name="cause_damaged">檔案損壞或不完整，請重新下載。</string>
+    <string name="cause_encrypted">檔案被作者加密，無法開啟。請向作者索取未加密的版本。</string>
+    <string name="cause_platform">這是其他平台的資源，只能使用 Android 和 Windows 的資源。</string>
+    <string name="cause_incompatible">與目前的遊戲資源不相符。請重新整理 MOD，或改用新版本。</string>
+    <string name="cause_spine">遊戲無法播放這個骨架，請用 Spine 3.8 匯出。</string>
+    <string name="cause_sound">遊戲無法播放這種音訊，請轉換為 WAV、OGG 或 MP3。</string>
+    <string name="cause_memory">記憶體不足，請關閉預覽和其他應用程式後重試。</string>
+    <string name="cause_no_target">遊戲裡沒有這個名稱的資源，請檢查檔名。</string>
+    <string name="cause_space">儲存空間不足，請清理後重試。</string>
+    <string name="cause_access">與遊戲檔案的連線中斷，請在「連線與授權」裡重新連線。</string>
+    <string name="extract_space">儲存空間不足，還需要 %1$s。</string>
+    <string name="extract_missing_volume">缺少分卷 %1$s，請一次選取全部分卷。</string>
+    <string name="extract_unsupported">不支援這個壓縮檔的壓縮方式，請先解壓縮再匯入資料夾。</string>
+    <string name="extract_damaged">壓縮檔損壞或不完整，請重新下載。</string>
+    <string name="import_original_missing">手機裡沒有 %1$s 的遊戲原版，請先在遊戲裡下載。</string>
+    <string name="import_ambiguous">遊戲裡有很多名為 %1$s 的資源，請把檔案放進對應名稱的資料夾，例如 %2$s。</string>
+    <string name="import_left_out">未匯入</string>
+    <string name="import_no_skeleton">缺少與 %1$s.atlas 配套的 .skel 或 .json</string>
+    <string name="import_no_page">圖集需要圖片 %1$s</string>
+    <string name="import_no_sound">遊戲裡沒有名為 %1$s 的音訊</string>
+    <string name="import_no_operator">無法判斷 %1$s 是誰的語音，請把檔案放進以幹員命名的資料夾。</string>
+    <string name="target_title">用在哪裡？</string>
+    <string name="target_summary">%1$s 可以用在遊戲裡的多個位置。</string>
+    <string name="target_languages_title">用於哪種語音？</string>
+    <string name="target_languages_summary">這些語音可以取代手機上已有的語言，可多選。</string>
+    <string name="target_skip">不匯入</string>
+    <string name="target_keep">保持原樣</string>
+    <string name="replaced_title">被取代的版本</string>
+    <string name="replaced_hint">改用新版本時保留下來的舊版</string>
+    <string name="replaced_restore">放回</string>
+    <string name="replaced_delete_all">全部刪除</string>
+    <string name="replaced_delete_message">可釋放 %1$s，刪除後無法復原。</string>
+    <string name="replaced_restored">%1$s 已放回 MOD 庫</string>
+    <string name="settings_keep_backups">保留的舊版原始檔案</string>
+    <string name="settings_keep_backups_summary">遊戲更新後每個檔案保留的份數</string>
+    <plurals name="replaced_delete_title">
+        <item quantity="other">刪除 %1$d 個版本？</item>
+    </plurals>
+</resources>

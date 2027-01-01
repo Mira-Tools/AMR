@@ -1,5 +1,6 @@
 package org.qaqrevival.amr.unity.compress
 
+import org.qaqrevival.amr.unity.NativeArchives
 import org.qaqrevival.amr.unity.io.UnityFormatException
 import org.tukaani.xz.CorruptedInputException
 import org.tukaani.xz.LZMAInputStream
@@ -47,10 +48,26 @@ object Lzma {
         if (length < 5 || offset < 0 || offset > source.size - length || size < 0) {
             throw UnityFormatException("Invalid LZMA block bounds")
         }
+        if (NativeArchives.available) {
+            native(NativeArchives.lzma(source, offset, length, size), read)
+            return
+        }
         readBlock({ ByteArrayInputStream(source, offset, length) }, size, read)
     }
 
+    private fun native(stream: InputStream?, read: (DataInputStream) -> Unit) {
+        DataInputStream(stream ?: throw UnityFormatException("Invalid LZMA properties")).use {
+            read(it)
+            if (it.read() != -1) throw UnityFormatException("LZMA block exceeds declared size")
+        }
+    }
+
     internal fun readBlock(open: () -> InputStream, size: Int, read: (DataInputStream) -> Unit) {
+        if (NativeArchives.available) {
+            val packed = open().use { it.readBytes() }
+            native(NativeArchives.lzma(packed, 0, packed.size, size), read)
+            return
+        }
         fun decode(expected: Long) {
             val input = DataInputStream(open())
             val props = input.readByte()

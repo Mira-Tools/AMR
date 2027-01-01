@@ -89,7 +89,7 @@ object DynamicImportProbe {
                 val stock = context.assets.open("stock_pc.bin").use { StockTextures(it.readBytes()) }
                 TextureCodec(stock) { t -> media.decode(t, maxOf(t.width, t.height))?.argb }
             }, texts = ContextTexts(context))
-        val importer = ModImporter(context, library, catalog, engine, log, media)
+        val importer = ModImporter(context, library, catalog, engine, log, media, staging = { File(run, "staging") })
         val source = File(run, "dynamic.zip")
         File(root, "dynamic.zip").copyTo(source)
         val extract = context.getString(R.string.import_step_extract, source.name)

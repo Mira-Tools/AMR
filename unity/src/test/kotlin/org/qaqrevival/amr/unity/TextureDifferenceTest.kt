@@ -102,7 +102,7 @@ class TextureDifferenceTest {
             LooseArtwork.Pixels(tex.width, tex.height, IntArray(tex.width * tex.height) { if (it == 19000) -2 else -1 })
         })
         val prepared = BundleMerger.prepareArtwork(bundle, pages.name, listOf(input), codec)!!
-        val candidate = BundleContents.readTexturePatch(BundleFile.read(prepared.first), prepared.second)
+        val candidate = BundleContents.readTexturePatch(BundleFile.read(prepared.bytes), prepared.textures)
         val results = PartDifferences.compare(reference, candidate, part, codec)
         assertEquals(results.toString(), listOf(Kind.LOCAL, Kind.EXACT), results.map { it.result.kind })
         assertEquals(1, results.first().result.changed)

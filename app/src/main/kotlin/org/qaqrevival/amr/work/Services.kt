@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.launch
 import org.qaqrevival.amr.AmrApplication
 import org.qaqrevival.amr.MainActivity
+import org.qaqrevival.amr.core.reason
 import java.util.concurrent.TimeUnit
 
 /**
@@ -69,6 +70,7 @@ class OperationService : Service() {
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
+        AmrApplication.graph.operations.stop()
         stopSelf()
     }
 
@@ -78,16 +80,17 @@ class OperationService : Service() {
     }
 }
 
-/** The repair action on the update notification. */
+/** The repair action on the update notification, and the stop action on the progress. */
 class NotificationActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action == ACTION_REPAIR) {
             Notifications.cancel(context, Notifications.ID_UPDATE)
             UpdateCheckWorker.repairNow(context)
-        }
+        } else if (intent.action == ACTION_STOP) AmrApplication.graph.operations.stop()
     }
 
     companion object {
+        const val ACTION_STOP = "org.qaqrevival.amr.action.NOTIFICATION_STOP"
         const val ACTION_REPAIR = "org.qaqrevival.amr.action.NOTIFICATION_REPAIR"
     }
 }
@@ -122,7 +125,7 @@ class UpdateCheckWorker(context: Context, params: WorkerParameters) : CoroutineW
         result.onSuccess {
             Notifications.result(applicationContext, applicationContext.getString(org.qaqrevival.amr.R.string.notify_repaired), applicationContext.resources.getQuantityString(org.qaqrevival.amr.R.plurals.notify_repaired_detail, it.written.size, report.newVersion, it.written.size))
         }.onFailure {
-            Notifications.result(applicationContext, applicationContext.getString(org.qaqrevival.amr.R.string.notify_repair_failed), it.message ?: applicationContext.getString(org.qaqrevival.amr.R.string.result_failed))
+            Notifications.result(applicationContext, applicationContext.getString(org.qaqrevival.amr.R.string.notify_repair_failed), org.qaqrevival.amr.core.ContextTexts(applicationContext).reason(it))
         }
         return Result.success()
     }

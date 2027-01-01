@@ -14,7 +14,7 @@ import java.security.MessageDigest
 
 /** A private import file. Keep the object table, rig and texture descriptors
  * across comparisons or cuts. Read pixel blocks only for the page being used. */
-internal class IndexedBundle private constructor(val bundle: BundleFile, private val file: File) {
+internal class IndexedBundle private constructor(val bundle: BundleFile, @Volatile var file: File) {
     private val length = file.length()
     private val modified = file.lastModified()
     private val node = bundle.serializedNodes.single()

@@ -10,19 +10,25 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import org.qaqrevival.amr.R
+import org.qaqrevival.amr.core.formatBytes
 import org.qaqrevival.amr.library.ContentTypes
+import org.qaqrevival.amr.library.ReplacedMod
 import org.qaqrevival.amr.ui.ActionTone
 import org.qaqrevival.amr.ui.AmrDimens
 import org.qaqrevival.amr.ui.ConfirmDialog
@@ -38,11 +44,13 @@ import org.qaqrevival.amr.ui.cards
 import org.qaqrevival.amr.ui.dateTime
 import org.qaqrevival.amr.ui.importBatches
 import org.qaqrevival.amr.ui.listSeparator
+import org.qaqrevival.amr.ui.modLine
 import org.qaqrevival.amr.ui.rememberLast
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Delete
+import top.yukonga.miuix.kmp.icon.symbol.Reset
 import top.yukonga.miuix.kmp.icon.symbol.Waiting
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -57,6 +65,11 @@ fun ImportsPage() {
     val mods by amr.mods.collectAsState()
     val batches = remember(mods) { importBatches(mods) }
     var deleting by remember { mutableStateOf<ImportBatch?>(null) }
+    val scope = rememberCoroutineScope()
+    var replaced by remember { mutableStateOf(emptyList<ReplacedMod>()) }
+    var discarding by remember { mutableStateOf<List<ReplacedMod>?>(null) }
+    // An import can put more of them away, and putting one back lists it again.
+    LaunchedEffect(mods) { replaced = amr.replacedMods() }
 
     PageScaffold(
         title = stringResource(R.string.imports_title),
@@ -65,7 +78,7 @@ fun ImportsPage() {
     ) { padding, modifier ->
         val columns = cardColumns()
         LazyColumn(modifier = modifier, contentPadding = padding, verticalArrangement = Arrangement.spacedBy(AmrDimens.Gap)) {
-            if (batches.isEmpty()) {
+            if (batches.isEmpty() && replaced.isEmpty()) {
                 item("empty") {
                     EmptyState(
                         title = stringResource(R.string.imports_empty),
@@ -75,6 +88,28 @@ fun ImportsPage() {
                 }
             }
             cards(batches, columns, key = { it.id }) { batch -> ImportCard(batch) { deleting = batch } }
+            if (replaced.isNotEmpty()) {
+                item("replaced") {
+                    Row(Modifier.fillMaxWidth().padding(start = 28.dp, end = AmrDimens.Page, top = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(stringResource(R.string.replaced_title), style = MiuixTheme.textStyles.headline2, fontWeight = FontWeight.Medium)
+                            Text(
+                                stringResource(R.string.replaced_hint) + " · " + formatBytes(replaced.sumOf { it.size }),
+                                style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            )
+                        }
+                        InlineAction(stringResource(R.string.replaced_delete_all), { discarding = replaced }, icon = MiuixIcons.Symbol.Delete, tone = ActionTone.Danger)
+                    }
+                }
+                cards(replaced, columns, key = { "replaced/" + it.key }) { item ->
+                    ReplacedCard(item, onRestore = {
+                        scope.launch {
+                            amr.restoreReplaced(item.key)
+                            replaced = amr.replacedMods()
+                        }
+                    }, onDelete = { discarding = listOf(item) })
+                }
+            }
         }
     }
     val shown = rememberLast(deleting)
@@ -87,6 +122,39 @@ fun ImportsPage() {
         onDismiss = { deleting = null },
         onConfirm = { shown?.let { batch -> amr.delete(batch.mods.map { it.id }) } },
     )
+    val gone = rememberLast(discarding).orEmpty()
+    ConfirmDialog(
+        show = discarding != null,
+        title = pluralStringResource(R.plurals.replaced_delete_title, gone.size, gone.size),
+        message = stringResource(R.string.replaced_delete_message, formatBytes(gone.sumOf { it.size })),
+        confirm = stringResource(R.string.action_delete),
+        danger = true,
+        onDismiss = { discarding = null },
+        onConfirm = {
+            scope.launch {
+                amr.deleteReplaced(gone.map { it.key })
+                replaced = amr.replacedMods()
+            }
+        },
+    )
+}
+
+@Composable
+private fun ReplacedCard(item: ReplacedMod, onRestore: () -> Unit, onDelete: () -> Unit) {
+    val summary = MiuixTheme.colorScheme.onSurfaceVariantSummary
+    Card(Modifier.padding(horizontal = AmrDimens.Page).fillMaxWidth()) {
+        Column(Modifier.fillMaxHeight().padding(AmrDimens.Card)) {
+            Text(item.info.name, style = MiuixTheme.textStyles.headline1, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(4.dp))
+            Text(modLine(item.info), style = MiuixTheme.textStyles.body2, color = summary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(dateTime(item.replacedAt) + " · " + formatBytes(item.size), style = MiuixTheme.textStyles.footnote1, color = summary)
+            Spacer(Modifier.weight(1f))
+            Row(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                InlineAction(stringResource(R.string.replaced_restore), onRestore, icon = MiuixIcons.Symbol.Reset)
+                InlineAction(stringResource(R.string.action_delete), onDelete, icon = MiuixIcons.Symbol.Delete, tone = ActionTone.Danger)
+            }
+        }
+    }
 }
 
 @Composable

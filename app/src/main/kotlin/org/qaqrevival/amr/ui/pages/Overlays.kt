@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
@@ -89,6 +90,7 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.glass.GlassTextField
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.ChevronForward
+import top.yukonga.miuix.kmp.icon.symbol.Close1
 import top.yukonga.miuix.kmp.icon.symbol.Document
 import top.yukonga.miuix.kmp.icon.symbol.Folder
 import top.yukonga.miuix.kmp.symbol.VariableSymbol
@@ -111,6 +113,7 @@ fun GlobalOverlays(bottomBar: Dp?) {
     val found by amr.found.collectAsState()
     val importRequest by amr.importRequest.collectAsState()
     val held by amr.held.collectAsState()
+    val target by amr.target.collectAsState()
     val redundant by amr.redundant.collectAsState()
     val absent by amr.absent.collectAsState()
     val usable by amr.usable.collectAsState()
@@ -179,7 +182,7 @@ fun GlobalOverlays(bottomBar: Dp?) {
                 enter = fadeIn() + slideInVertically { it / 2 },
                 exit = fadeOut() + slideOutVertically { it / 2 },
             ) {
-                if (shownProgress != null) ProgressSnackbar(shownProgress) { chrome.progressHidden = true }
+                if (shownProgress != null) ProgressSnackbar(shownProgress, amr::stop) { chrome.progressHidden = true }
             }
             SnackbarHost(snackbars, Modifier.fillMaxWidth())
         }
@@ -243,8 +246,9 @@ fun GlobalOverlays(bottomBar: Dp?) {
             ImportComparison(question, show = !chrome.progressHidden, onHide = { chrome.progressHidden = true })
         }
     }
+    TargetDialog(show = target != null, question = rememberLast(target), onAnswer = amr::answerTarget)
     ProgressDialog(
-        show = detailed && !chrome.progressHidden && held == null,
+        show = detailed && !chrome.progressHidden && held == null && target == null,
         progress = rememberLast(progress?.takeIf { it.detailed }),
         onHide = { chrome.progressHidden = true },
     )
@@ -383,14 +387,16 @@ private const val PREVIEW_LINES = 4
 @Composable
 internal fun ProgressDialog(show: Boolean, progress: OperationProgress?, onHide: () -> Unit, checking: Boolean = false) {
     val amr = LocalAmr.current
-    val canStop = progress?.title == stringResource(R.string.quality_all)
+    val canStop = progress?.canStop == true
+    val stopping = progress?.stopping == true
     AmrDialog(
         show = show,
         title = progress?.title,
         onDismissRequest = onHide,
         dismiss = stringResource(R.string.action_hide_progress),
-        confirm = if (canStop) stringResource(R.string.quality_stop) else null,
-        onConfirm = { amr.stopArtwork() },
+        confirm = if (canStop) stringResource(R.string.action_stop) else null,
+        confirmEnabled = !stopping,
+        onConfirm = { amr.stop() },
     ) {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
             val known = progress != null && progress.total > 0
@@ -400,7 +406,7 @@ internal fun ProgressDialog(show: Boolean, progress: OperationProgress?, onHide:
             }
             Spacer(Modifier.height(16.dp))
             Text(
-                progress?.step?.ifEmpty { null } ?: stringResource(R.string.progress_working),
+                if (stopping) stringResource(R.string.stopping) else progress?.step?.ifEmpty { null } ?: stringResource(R.string.progress_working),
                 style = MiuixTheme.textStyles.body2,
                 maxLines = 1,
                 overflow = TextOverflow.MiddleEllipsis,
@@ -552,7 +558,7 @@ private fun ImportChoice(icon: VariableSymbol, title: String, summary: String, o
 
 /** The running operation, in the place and the look of a snackbar: it sits among them. */
 @Composable
-private fun ProgressSnackbar(progress: OperationProgress, onHide: () -> Unit) {
+private fun ProgressSnackbar(progress: OperationProgress, onStop: () -> Unit, onHide: () -> Unit) {
     var drag by remember { mutableStateOf(Offset.Zero) }
     val hide = stringResource(R.string.action_hide_progress)
     val colors = SnackbarDefaults.snackbarColors()
@@ -589,7 +595,7 @@ private fun ProgressSnackbar(progress: OperationProgress, onHide: () -> Unit) {
         Column(Modifier.weight(1f)) {
             Text(progress.title, style = MiuixTheme.textStyles.body2, fontWeight = FontWeight.Medium, color = colors.contentColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
-                progress.step.ifEmpty { stringResource(R.string.progress_working) },
+                if (progress.stopping) stringResource(R.string.stopping) else progress.step.ifEmpty { stringResource(R.string.progress_working) },
                 style = MiuixTheme.textStyles.footnote1,
                 color = colors.contentColor.copy(alpha = 0.7f),
                 maxLines = 1,
@@ -599,6 +605,18 @@ private fun ProgressSnackbar(progress: OperationProgress, onHide: () -> Unit) {
         if (progress.total > 0) {
             Spacer(Modifier.width(12.dp))
             Text("${progress.done}/${progress.total}", style = MiuixTheme.textStyles.footnote1, color = colors.contentColor.copy(alpha = 0.7f))
+        }
+        if (progress.canStop) {
+            val stop = stringResource(R.string.action_stop)
+            val tint = colors.contentColor.copy(alpha = if (progress.stopping) 0.3f else 0.8f)
+            Spacer(Modifier.width(8.dp))
+            Box(
+                Modifier.size(32.dp).clip(CircleShape).background(colors.contentColor.copy(alpha = 0.1f))
+                    .clickable(enabled = !progress.stopping, onClickLabel = stop, onClick = onStop),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(symbol(MiuixIcons.Symbol.Close1), contentDescription = stop, modifier = Modifier.size(16.dp), tint = tint)
+            }
         }
     }
 }

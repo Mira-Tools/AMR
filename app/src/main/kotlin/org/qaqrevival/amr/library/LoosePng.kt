@@ -47,7 +47,7 @@ internal object LoosePng {
     fun isColor(file: File) = file.extension.equals("png", true) && key(file) != null &&
         !LooseArtwork.isMask(file.nameWithoutExtension)
 
-    fun group(key: String, files: List<File>): LooseArtwork.Input {
+    fun group(key: String, files: List<File>, decode: (File) -> LooseArtwork.Pixels = ::decode): LooseArtwork.Input {
         val pngs = files.filter { it.extension.equals("png", true) }
         val color = pngs.singleOrNull(::isColor) ?: throw IOException("Missing or duplicate colour PNG: $key")
         val alpha = pngs.filter { it != color }
@@ -68,7 +68,7 @@ internal object LoosePng {
             inferred = mask != null && direct.isEmpty(), skeleton = sidecar("skel", "json"), atlas = sidecar("atlas"))
     }
 
-    private fun decode(file: File): LooseArtwork.Pixels {
+    fun decode(file: File): LooseArtwork.Pixels {
         val path = file.absolutePath
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(path, bounds)

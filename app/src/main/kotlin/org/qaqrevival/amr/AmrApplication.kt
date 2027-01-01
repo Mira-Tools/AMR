@@ -1,5 +1,6 @@
 package org.qaqrevival.amr
 
+import android.app.ActivityManager
 import android.app.Application
 import androidx.work.Configuration
 import coil3.ImageLoader
@@ -14,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import org.qaqrevival.amr.core.AppGraph
 import org.qaqrevival.amr.core.GraphController
+import org.qaqrevival.amr.library.ArchiveExtractor
 import org.qaqrevival.amr.work.Notifications
 import org.qaqrevival.amr.work.UpdateCheckWorker
 
@@ -24,6 +26,11 @@ class AmrApplication : Application(), SingletonImageLoader.Factory, Configuratio
         super.onCreate()
         graph = AppGraph(this)
         controller = GraphController(graph)
+        // An archive can ask for a dictionary of more than a gigabyte, which would end the app or the ones behind it.
+        ArchiveExtractor.nativeMemory = {
+            val memory = ActivityManager.MemoryInfo().also { getSystemService(ActivityManager::class.java).getMemoryInfo(it) }
+            ((memory.availMem - memory.threshold) / 2).coerceIn(256L shl 20, 1536L shl 20)
+        }
         graph.scope.launch(Dispatchers.IO) {
             Notifications.createChannels(this@AmrApplication)
             graph.settings.retentionDays.distinctUntilChanged().collect { graph.log.setRetention(it) }
