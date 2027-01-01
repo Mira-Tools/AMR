@@ -221,8 +221,12 @@ class OriginalSource private constructor(
         paths.apkBundlePrefix + info.name in apkEntries && !fs.exists(persistentPath(info))
 
     fun readFromApk(physical: String): ByteArray? {
-        val apk = apkPath ?: return null
-        return runCatching {
+        return shipped(apkPath ?: return null, paths, physical)
+    }
+
+    companion object {
+        /** A bundle as the client's package [apk] carries it. Anyone may read that, without access to the game's data. */
+        fun shipped(apk: String, paths: GamePaths, physical: String): ByteArray? = runCatching {
             ZipFile(apk).use { zip ->
                 val entry = zip.getEntry(paths.apkBundlePrefix + physical) ?: return@use null
                 zip.getInputStream(entry).use { it.readSized(entry.size) }

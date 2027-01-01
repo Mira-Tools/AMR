@@ -177,6 +177,12 @@ class FakeController(private val scope: CoroutineScope, scenario: Scenario, data
         update.value = UpdateReport(SampleData.VERSION, SampleData.VERSION, false, emptyList(), emptyList(), emptyList(), ids)
     }
 
+    /** Reports the first [count] versions in use as written by an older version in a way the game can crash on. */
+    fun makeCrashing(count: Int) {
+        val ids = mods.value.filter { it.inUse }.take(count).map { it.id }
+        update.value = UpdateReport(SampleData.VERSION, SampleData.VERSION, false, emptyList(), ids, emptyList(), crashing = ids, crashingFiles = count)
+    }
+
     /** Turns the first [count] versions in use into ones that change nothing, as a pack's unmodified files are. */
     fun makeRedundant(count: Int) {
         val ids = mods.value.filter { it.inUse }.take(count).mapTo(HashSet()) { it.id }

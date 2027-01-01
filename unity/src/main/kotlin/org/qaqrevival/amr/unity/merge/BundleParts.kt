@@ -104,6 +104,38 @@ class BundleParts private constructor(
         return changed
     }
 
+    /**
+     * Checks that the parts [keys] can change hands whole, [changed] being what the file does not have as it is.
+     * Inside them the mod is its own measure; what matters is that no other part is touched, and that the
+     * game's file knows the files they refer to.
+     */
+    internal fun admit(base: BundleParts, original: SerializedFile, mod: SerializedFile, keys: Set<String>, changed: Set<Long>): Set<Long> {
+        fun checkPart(ok: Boolean, why: String) {
+            if (!ok) throw UnityFormatException("Incompatible part ($why)", reason = FormatReason.INCOMPATIBLE)
+        }
+        checkPart(name.isNotBlank() && name == base.name, "bundle")
+        checkPart(original.targetPlatform == mod.targetPlatform && mod.targetPlatform == 13, "platform")
+        checkPart(original.bigEndian == mod.bigEndian, "format")
+        for (key in keys) checkPart(key in objects && key in base.objects, key)
+        for (layout in listOf(this, base)) for ((key, ids) in layout.objects) {
+            if (key !in keys) checkPart(ids.none { it in changed }, "$key / shared")
+        }
+        val incoming = mod.objects.associateBy { it.pathId }
+        val refs = mutableListOf<Pair<Int, Long>>()
+        for (id in changed) {
+            val parsed = ParsedObject(mod, incoming[id] ?: throw UnityFormatException("Missing mod object $id"))
+            val root = (parsed.tree ?: throw UnityFormatException("Missing type tree $id")).root
+            if (!TypeTreeValues.containsPointer(root)) continue
+            refs.clear()
+            TypeTreeValues.collectPointers(root, parsed.metadata, refs)
+            for ((file, ref) in refs) if (file != 0 && ref != 0L) {
+                val external = mod.externals.getOrNull(file - 1)
+                checkPart(external != null && original.externals.any { it.key == external.key }, "$id / external")
+            }
+        }
+        return changed
+    }
+
     /** The same type, or an older layout of it that the merge rewrites field by field. */
     private fun SerializedType.becomes(other: SerializedType?): Boolean = other != null && (signature() == other.signature() ||
         classId == other.classId && scriptId.contentEquals(other.scriptId) && typeTree != null && other.typeTree != null)

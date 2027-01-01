@@ -38,6 +38,7 @@ import org.qaqrevival.amr.unity.hd.HdJob
 import org.qaqrevival.amr.unity.hd.HdPages
 import org.qaqrevival.amr.unity.merge.BundleMerger
 import org.qaqrevival.amr.unity.merge.MergeLayer
+import org.qaqrevival.amr.unity.merge.NodeLeftovers
 import org.qaqrevival.amr.unity.merge.TextureCodec
 import java.io.IOException
 import java.security.MessageDigest
@@ -172,7 +173,7 @@ class ApplyEngine(
 
         fun matches(key: String, record: AppliedBundle, layers: List<LibraryMod>, hd: Boolean, excluded: Set<String>) =
             (layers.isNotEmpty() || hd) && key !in force && record.layers == layers.map { it.layerKey } &&
-                record.matchesSpineVersion() && layers.all { record.matchesPreloads(it) } && record.matchesQuality(hd, excluded) &&
+                record.matchesSpineVersion() && record.wholeNodes != false && layers.all { record.matchesPreloads(it) } && record.matchesQuality(hd, excluded) &&
                 layers.none { needsComparison(it.file, session.index.versionId) }
 
         fun keepUnchanged(key: String, record: AppliedBundle) {
@@ -380,6 +381,7 @@ class ApplyEngine(
                         revision = info.revision,
                         gameSpineVersion = true,
                         preloadAdditions = true,
+                        wholeNodes = true,
                     )
                     if (built.enhanced > 0) managed += key
                     note(key)
@@ -398,6 +400,18 @@ class ApplyEngine(
                     log.error(texts.get(R.string.sync_failed_log, display) + "\n" + context(), e, "Apply")
                     val reason = if (e is OutOfMemoryError) texts.get(R.string.sync_bundle_memory) else texts.reason(e)
                     errors += texts.get(R.string.sync_item_detail, display, reason)
+                    // What is still there can end the game. Its own file is better than that while the version cannot be used.
+                    if (record?.wholeNodes == false) try {
+                        if (isIntact(fs, session.paths.bundle(info.stored), info, record)) {
+                            restore(session, info, record, listChanges, returned)
+                            restored += display
+                            records.remove(key)
+                            note(key)
+                        }
+                    } catch (e: Exception) {
+                        if (e is CancellationException) throw e
+                        log.error(texts.get(R.string.sync_failed_log, display), e, "Restore")
+                    }
                 }
             }
         } finally {
@@ -508,7 +522,7 @@ class ApplyEngine(
             val wantsHd = mod.file.kind == FileKind.BUNDLE && ArtworkQuality.supportsMod(logical) && policy.permits(logical)
             session.index.resolve(logical) != null &&
                 (record == null || record.logical in overwrittenKeys || mod.layerKey !in record.layers ||
-                    !record.matchesSpineVersion() || !record.matchesPreloads(mod) || !record.matchesQuality(wantsHd, policy.excluded(logical)))
+                    !record.matchesSpineVersion() || record.wholeNodes == false || !record.matchesPreloads(mod) || !record.matchesQuality(wantsHd, policy.excluded(logical)))
         }.map { it.id }
         val absent = chosen.filter { mod -> mod.file.logical?.let { session.index.resolve(it) == null } == true }.map { it.id }
         UpdateReport(
@@ -522,8 +536,80 @@ class ApplyEngine(
             session.server.packageName,
             session.installed?.versionCode,
             selectionChanges,
-        )
+        ).withCrashing(state, chosen)
     }
+
+    /** Adds the versions of [chosen] in files the game can crash on. */
+    private fun UpdateReport.withCrashing(state: AppliedState, chosen: List<LibraryMod>): UpdateReport {
+        val found = chosen.filter { mod ->
+            state.bundles[mod.file.logical?.lowercase()]?.let { it.wholeNodes == false && mod.layerKey in it.layers } == true
+        }
+        return copy(crashing = found.map { it.id }, crashingFiles = found.distinctBy { it.file.logical?.lowercase() }.size)
+    }
+
+    /**
+     * Finds the files an older version of this app mixed two versions of a prefab in. It works from the mods and the
+     * originals this app keeps, so it needs no access to the game and can be told the moment the app is opened. What
+     * is found goes on record, and no file is looked at twice.
+     *
+     * Must not run beside an operation that writes game files. [found] is given the versions known so far.
+     *
+     * @param apk the client's package, for originals that only come with it.
+     */
+    suspend fun findCrashing(server: GameServer, apk: String?, chosen: List<LibraryMod>, found: (UpdateReport) -> Unit): Unit = withContext(Dispatchers.IO) {
+        val state = applied.load(server)
+        fun report(bundles: Map<String, AppliedBundle>) {
+            val report = UpdateReport(state.versionId, state.versionId, false, emptyList(), emptyList(), emptyList()).withCrashing(state.copy(bundles = bundles), chosen)
+            if (report.crashing.isNotEmpty()) found(report.copy(affectedMods = report.crashing))
+        }
+        report(state.bundles)
+        val byLayer = chosen.associateBy { it.layerKey }
+        // What has the most nodes first: a finding is told at once, and what has none can wait.
+        val open = state.bundles.entries.filter { it.value.wholeNodes == null && it.value.layers.isNotEmpty() }.sortedBy {
+            when (ContentTypes.classify(it.key)) {
+                ContentTypes.DYNAMIC -> 0
+                ContentTypes.ORIGINAL, ContentTypes.SKIN, ContentTypes.CHIBI -> 1
+                ContentTypes.STORY, ContentTypes.CG, ContentTypes.VOICE, ContentTypes.MUSIC, ContentTypes.SOUND -> 3
+                else -> 2
+            }
+        }
+        if (open.isEmpty()) return@withContext
+        val started = System.nanoTime()
+        val results = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+        val next = java.util.concurrent.atomic.AtomicInteger()
+        kotlinx.coroutines.coroutineScope {
+            repeat(Runtime.getRuntime().availableProcessors().coerceIn(2, 6)) {
+                launch {
+                    val tables = NodeLeftovers()
+                    while (true) {
+                        val (key, record) = open.getOrNull(next.getAndIncrement()) ?: break
+                        ensureActive()
+                        val layers = record.layers.map { byLayer[it] }
+                        // A version that is gone shows as a changed selection, and the file is built again for that.
+                        if (layers.any { it == null }) continue
+                        val mixed = runCatching {
+                            val bundles = layers.filterNotNull().filter { it.file.kind == FileKind.BUNDLE && it.file.platform == 13 && !it.file.textureOnly }
+                            if (bundles.isEmpty()) return@runCatching false
+                            val copy = backups.fileOf(server, record.originalMd5).takeIf { it.isFile }
+                            val original = if (copy != null) tables.original(copy) else
+                                tables.original(apk?.let { OriginalSource.shipped(it, GamePaths(server), record.physical) } ?: return@runCatching null)
+                            original != null && bundles.any { tables.found(original, library.fileOf(it.info), it.only, it.file.delta) }
+                        }.getOrNull() ?: continue
+                        results[key] = !mixed
+                        if (mixed) synchronized(results) {
+                            report(state.bundles + results.filterValues { !it }.mapValues { (at, _) -> state.bundles.getValue(at).copy(wholeNodes = false) })
+                        }
+                    }
+                }
+            }
+        }
+        if (results.isEmpty()) return@withContext
+        applied.save(server, state.copy(bundles = state.bundles.mapValues { (key, record) -> results[key]?.let { record.copy(wholeNodes = it) } ?: record }))
+        val mixed = results.filterValues { !it }.keys
+        val summary = "Prefab nodes · ${results.size}/${open.size} files · ${(System.nanoTime() - started) / 1_000_000} ms · mixed ${mixed.size}"
+        if (mixed.isEmpty()) log.info(summary, "Check") else log.warn("$summary\n${mixed.sorted().joinToString("\n")}", "Check")
+    }
+
 
     /** Restore current originals and keep records of any files we could not restore. */
     suspend fun restoreAll(session: GameSession, progress: Progress = Progress { _, _, _ -> }): SyncReport =

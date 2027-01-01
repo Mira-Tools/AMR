@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -301,9 +302,38 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
     private val _checking = MutableStateFlow<OperationProgress?>(null)
     val checking: StateFlow<OperationProgress?> = _checking.asStateFlow()
 
+    private val examined = CompletableDeferred<Unit>()
+
+    /**
+     * Tells of files the game can crash on as soon as the library is read. Whoever opens the app after it was updated
+     * may be off to the game before that could even be reached. Called once, when the process starts.
+     */
+    fun warnCrashing(): Job = scope.launch(Dispatchers.IO) {
+        try {
+            graph.library.loaded.first { it }
+            mutex.withLock {
+                val server = graph.games.savedServer()
+                graph.engine.findCrashing(server, GameInstalls.find(context, server)?.apkPath, graph.library.chosen()) { report ->
+                    if (_update.value?.checkedServer == null) _update.value = report
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            graph.log.warn("Prefab nodes · ${e.javaClass.simpleName} · ${e.message}", "Check")
+        } finally {
+            examined.complete(Unit)
+        }
+        if (_update.value?.crashing.isNullOrEmpty()) return@launch
+        // The first screen comes up beside this. Without one, or once it was left, a notification has to tell.
+        delay(1500)
+        _update.value?.takeIf { it.crashing.isNotEmpty() && !AppVisibility.visible && !busy }?.let { Notifications.crashing(context, it.crashingFiles) }
+    }
+
     // The game files change throughout sync, but their applied record is committed
     // once at the end. Keep the check and publication in the same critical section.
     internal suspend fun checkWhenIdle(session: GameSession): UpdateReport? {
+        examined.await()
         if (!mutex.tryLock()) return null
         return try {
             val title = t(R.string.op_check_mods)
@@ -797,6 +827,16 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
                 if (report.needsRepair && graph.settings.current.autoRepair) {
                     val stopper = Stopper()
                     runCatching { exclusive(t(R.string.op_repair), stopper = stopper) { repairNow(it, stopper, close = false) } }
+                } else if (report.crashing.isNotEmpty() && !report.versionChanged && !report.apkChanged) {
+                    // Reapplying after a game update is the player's to decide. Files the game dies on are not.
+                    val files = graph.library.chosen().filter { it.id in report.crashing }.mapNotNullTo(HashSet()) { it.info.file.logical?.lowercase() }
+                    runCatching {
+                        exclusive(t(R.string.op_repair)) { progress ->
+                            val session = graph.games.session(askPermission = false)
+                            graph.engine.sync(session, graph.library.chosen(), progress = progress, targets = files).also { graph.hd.enqueue(it.hdWaiting) }
+                            _update.value = graph.engine.check(session, graph.library.chosen())
+                        }
+                    }.onFailure { graph.log.warn("Repair before launch · ${it.message}", "Check") }
                 }
             }
             context.startActivity(intent)

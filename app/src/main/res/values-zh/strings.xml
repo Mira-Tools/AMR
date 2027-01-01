@@ -157,6 +157,7 @@
     <string name="home_running">运行中</string>
     <string name="home_game_updated">游戏已更新</string>
     <string name="home_mods_pending">有 MOD 尚未生效</string>
+    <string name="home_mods_crashing">有 MOD 可能导致游戏闪退</string>
     <string name="home_version_change">资源版本 %1$s → %2$s</string>
     <string name="home_repair_button">一键恢复</string>
     <string name="home_app_update">AMR %1$s 已发布</string>
@@ -481,6 +482,9 @@
     </plurals>
     <plurals name="home_affected">
         <item quantity="other">%1$d 个使用中的版本需要重新应用</item>
+    </plurals>
+    <plurals name="home_crashing">
+        <item quantity="other">旧版 AMR 写入的 %1$d 个文件有冲突，游戏可能闪退，或 MOD 不显示。请恢复后再进游戏</item>
     </plurals>
     <plurals name="home_overwritten">
         <item quantity="other">%1$d 个文件与上次写入的记录不符</item>

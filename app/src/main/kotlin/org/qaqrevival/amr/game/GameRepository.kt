@@ -50,6 +50,10 @@ class GameRepository(
             ?: _status.value.installed.ifEmpty { GameInstalls.find(context) }.firstOrNull()?.server
             ?: GameServer.OFFICIAL
 
+    /** The same before the settings have been read. */
+    suspend fun savedServer(): GameServer =
+        settings.savedServer()?.let(GameServer::of) ?: GameInstalls.find(context).firstOrNull()?.server ?: GameServer.OFFICIAL
+
     private fun refreshInstalled(): GameStatus {
         val installed = GameInstalls.find(context)
         val server = settings.current.server?.let(GameServer::of) ?: installed.firstOrNull()?.server ?: GameServer.OFFICIAL

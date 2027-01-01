@@ -36,6 +36,11 @@ data class AppliedBundle(
     val gameSpineVersion: Boolean = false,
     /** Whole-bundle additions were included in their owning containers' preload lists. */
     val preloadAdditions: Boolean = false,
+    /**
+     * Whether the nodes of each prefab in the file are all of one version. Null for what was written before that
+     * was seen to; false once such a file was found to mix two, which the game does not survive loading.
+     */
+    val wholeNodes: Boolean? = null,
 )
 
 @Serializable
@@ -72,6 +77,10 @@ data class UpdateReport(
     val checkedApkVersion: Long? = null,
     /** Files whose installed combination differs from the user's current selection. */
     val selectionChanges: List<String> = emptyList(),
+    /** Versions in use whose files the game can crash on, as an older version of this app put them together. */
+    val crashing: List<String> = emptyList(),
+    /** How many files those are in; the other parts of such a file are as they should be. */
+    val crashingFiles: Int = 0,
 ) {
     val versionChanged: Boolean get() = oldVersion.isNotEmpty() && oldVersion != newVersion
     val needsRepair: Boolean get() = overwritten.isNotEmpty() || affectedMods.isNotEmpty() || selectionChanges.isNotEmpty()

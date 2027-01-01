@@ -294,12 +294,20 @@ private fun homeNotices(
                     if (report.versionChanged) add(stringResource(R.string.home_version_change, report.oldVersion, report.newVersion))
                     if (report.overwritten.isNotEmpty()) add(pluralStringResource(R.plurals.home_overwritten, report.overwritten.size, report.overwritten.size))
                     if (report.selectionChanges.isNotEmpty()) add(stringResource(R.string.home_selection_changes, report.selectionChanges.size))
-                    if (report.affectedMods.isNotEmpty()) add(pluralStringResource(R.plurals.home_affected, report.affectedMods.size, report.affectedMods.size))
+                    if (report.crashing.isNotEmpty()) add(pluralStringResource(R.plurals.home_crashing, report.crashingFiles, report.crashingFiles))
+                    val affected = (report.affectedMods - report.crashing.toSet()).size
+                    if (affected > 0) add(pluralStringResource(R.plurals.home_affected, affected, affected))
                 }
                 Notice(
                     icon = MiuixIcons.Symbol.Repair2,
                     tint = AmrColors.Warning,
-                    title = stringResource(if (report.versionChanged) R.string.home_game_updated else R.string.home_mods_pending),
+                    title = stringResource(
+                        when {
+                            report.crashing.isNotEmpty() -> R.string.home_mods_crashing
+                            report.versionChanged -> R.string.home_game_updated
+                            else -> R.string.home_mods_pending
+                        },
+                    ),
                     text = lines.joinToString("\n"),
                     action = stringResource(R.string.home_repair_button),
                     actionEnabled = !busy,

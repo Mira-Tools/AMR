@@ -158,6 +158,7 @@
     <string name="home_running">Running</string>
     <string name="home_game_updated">The game was updated</string>
     <string name="home_mods_pending">Some mods are not in effect</string>
+    <string name="home_mods_crashing">Some mods may crash the game</string>
     <string name="home_version_change">Resources %1$s → %2$s</string>
     <string name="home_repair_button">Repair now</string>
     <string name="home_app_update">AMR %1$s is available</string>
@@ -485,6 +486,10 @@
     <plurals name="home_affected">
         <item quantity="one">%1$d MOD in use needs to be applied again</item>
         <item quantity="other">%1$d MODs in use need to be applied again</item>
+    </plurals>
+    <plurals name="home_crashing">
+        <item quantity="one">%1$d game file written by an older AMR mixes old and new data: the game can crash, or the MOD not show. Repair it before you play.</item>
+        <item quantity="other">%1$d game files written by an older AMR mix old and new data: the game can crash, or the MODs not show. Repair them before you play.</item>
     </plurals>
     <plurals name="home_overwritten">
         <item quantity="one">%1$d file differs from the last applied copy</item>

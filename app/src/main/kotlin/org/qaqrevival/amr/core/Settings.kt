@@ -124,6 +124,9 @@ class SettingsRepository(private val context: Context, scope: CoroutineScope, pr
 
     val current: AppSettings get() = settings.value
 
+    /** The client chosen in the settings, as saved; the state flow begins with defaults. */
+    suspend fun savedServer(): String? = context.dataStore.data.first()[Keys.server]
+
     // Wait for persisted settings on cold launch, not the StateFlow's initial defaults.
     suspend fun accessChoice(): Pair<AccessMode?, AccessMode?> {
         val p = context.dataStore.data.first()

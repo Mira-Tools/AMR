@@ -27,6 +27,7 @@ object ClassId {
     const val FONT = 128
     const val ASSET_BUNDLE = 142
     const val SPRITE = 213
+    const val RECT_TRANSFORM = 224
     const val VIDEO_CLIP = 329
     const val SPRITE_ATLAS = 687078895
 
@@ -50,7 +51,7 @@ object ClassId {
         SPRITE -> "Sprite"
         212 -> "SpriteRenderer"
         222 -> "CanvasRenderer"
-        224 -> "RectTransform"
+        RECT_TRANSFORM -> "RectTransform"
         VIDEO_CLIP -> "VideoClip"
         SPRITE_ATLAS -> "SpriteAtlas"
         else -> "Class$id"

@@ -119,7 +119,17 @@ object Notifications {
         context.getSystemService(NotificationManager::class.java).notify(ID_RESULT, notification)
     }
 
-    fun gameUpdated(context: Context, version: String, modCount: Int) {
+    fun gameUpdated(context: Context, version: String, modCount: Int) = repairable(
+        context, context.getString(R.string.notify_game_updated),
+        if (modCount > 0) context.resources.getQuantityString(R.plurals.notify_mods_need_repair, modCount, modCount, version) else context.getString(R.string.notify_resource_version, version),
+    )
+
+    /** Files an older version of the app wrote can end the game. */
+    fun crashing(context: Context, files: Int) = repairable(
+        context, context.getString(R.string.home_mods_crashing), context.resources.getQuantityString(R.plurals.home_crashing, files, files),
+    )
+
+    private fun repairable(context: Context, title: String, text: String) {
         if (!canPost(context)) return
         createChannels(context)
         val repair = PendingIntent.getBroadcast(
@@ -129,8 +139,9 @@ object Notifications {
         )
         val notification = NotificationCompat.Builder(context, CHANNEL_ALERTS)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(context.getString(R.string.notify_game_updated))
-            .setContentText(if (modCount > 0) context.resources.getQuantityString(R.plurals.notify_mods_need_repair, modCount, modCount, version) else context.getString(R.string.notify_resource_version, version))
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setAutoCancel(true)
             .setContentIntent(openApp(context, MainActivity.ACTION_REPAIR))
             .addAction(0, context.getString(R.string.action_repair_now), repair)

@@ -100,6 +100,7 @@ class DeltaResult(val delta: Set<Long>, val replaced: Int, val added: Int, val i
  */
 object BundleMerger {
     private val STREAM_ALIGNMENT = 16
+    private const val FACES = "spriteGroups"
     private const val TRILINEAR = 2L
 
     fun delta(base: BundleFile, mod: BundleFile, codec: TextureCodec = TextureCodec()): DeltaResult =
@@ -222,11 +223,16 @@ object BundleMerger {
                 val links = textureDependencies(target.original, modSf, measured.changed)
                 val masks = links.values.filterTo(mutableSetOf()) { it != 0L }
                 val expanded = measured.changed + links.keys + masks
-                val selected = if (layer.parts == null) expanded else {
+                val swap = PrefabSwap.plan(target.original, modSf, layer.parts, expanded) { obj, original ->
+                    unchanged(modSf, obj, modResources, target.original, original, baseResources) ||
+                        obj.classId == ClassId.TEXTURE_2D && sameArtwork(modSf, obj, modResources, target.original, baseResources, codec, null)
+                }
+                val selected = if (layer.parts == null) expanded + swap?.changed.orEmpty() else {
                     val modParts = BundleParts.read(modSf) ?: throw UnityFormatException("Missing mod containers")
                     val baseParts = target.parts ?: throw UnityFormatException("Missing game containers")
-                    modParts.select(baseParts, target.original, modSf, layer.parts, expanded)
-                }
+                    if (swap != null) modParts.admit(baseParts, target.original, modSf, layer.parts, swap.changed)
+                    else modParts.select(baseParts, target.original, modSf, layer.parts, expanded)
+                } + swap?.let { target.release(it) }.orEmpty()
                 val additions = if (layer.parts == null && links.isEmpty()) measured.added
                     else selected.count { it !in target.originalIds }
                 val changes = Diff(selected, selected.size - additions, additions, measured.identical - (selected - measured.changed).size)
@@ -244,7 +250,12 @@ object BundleMerger {
                 // An unchanged prefab may reference a new script or texture. Extend only
                 // its own preload slice, whether the input is a whole bundle or a cut.
                 val listed = if (additions == 0) emptySet() else selected.filterTo(mutableSetOf()) { it !in target.originalIds }
-                if (layer.parts == null || listed.isNotEmpty()) transplant.mergeAssetBundle(changes.changed, warnings, listed)
+                if (swap != null) {
+                    transplant.swapContainers(swap)
+                    transplant.fillFaces(swap)
+                }
+                if (layer.parts == null || swap == null && listed.isNotEmpty())
+                    transplant.mergeAssetBundle(changes.changed, warnings, listed, swap?.paths.orEmpty())
                 warnings += transplant.warnings
             }
             reports += LayerReport(layer.id, replaced, added, identical, converted, used, warnings.distinct(), complete)
@@ -275,7 +286,10 @@ object BundleMerger {
         }
         val changedTargets = targets.values.filter { it.changed }
         if (changedTargets.isEmpty()) return MergeResult(null, reports, conflicts, waiting = waiting, unfit = unfit)
-        for (target in changedTargets) target.matchSkeletonVersions()
+        for (target in changedTargets) {
+            target.matchSkeletonVersions()
+            target.verifyNodes()
+        }
 
         // Serialization releases the object table, so collect the small summary before writing.
         val types = changedTargets.asSequence().flatMap { target ->
@@ -497,21 +511,7 @@ object BundleMerger {
                     changed += obj.pathId
                     replaced++
                 }
-                StreamRefs.mayHaveStreams(obj.classId) -> {
-                    // Equal headers can still point at different pixels.
-                    if (sameContent(mod, obj, modResources, base, original, baseResources, index)) {
-                        identical++
-                    } else {
-                        changed += obj.pathId
-                        replaced++
-                    }
-                }
-                original.contentEquals(obj) -> identical++
-                base.targetPlatform == 13 && obj.classId == ClassId.MONO_BEHAVIOUR && runCatching {
-                    val left = ParsedObject(mod, obj)
-                    val right = ParsedObject(base, original)
-                    left.type?.scriptId.contentEquals(right.type?.scriptId) && SpineDefaults.same(left.value, right.value)
-                }.getOrDefault(false) -> identical++
+                unchanged(mod, obj, modResources, base, original, baseResources, index) -> identical++
                 else -> {
                     changed += obj.pathId
                     replaced++
@@ -530,6 +530,20 @@ object BundleMerger {
             }
         }
         return Diff(changed, replaced, added, identical)
+    }
+
+    /** Whether [base] has the object of the mod already, in all that matters to the game. */
+    private fun unchanged(mod: SerializedFile, obj: ObjectInfo, modResources: Map<String, ByteArray>,
+                          base: SerializedFile, original: ObjectInfo, baseResources: Map<String, ByteArray>, index: IndexedBundle? = null): Boolean = when {
+        // Equal headers can still point at different pixels.
+        StreamRefs.mayHaveStreams(obj.classId) -> sameContent(mod, obj, modResources, base, original, baseResources, index)
+        original.contentEquals(obj) -> true
+        base.targetPlatform == 13 && obj.classId == ClassId.MONO_BEHAVIOUR -> runCatching {
+            val left = ParsedObject(mod, obj)
+            val right = ParsedObject(base, original)
+            left.type?.scriptId.contentEquals(right.type?.scriptId) && SpineDefaults.same(left.value, right.value)
+        }.getOrDefault(false)
+        else -> false
     }
 
     private fun sameArtwork(mod: SerializedFile, obj: ObjectInfo, modResources: Map<String, ByteArray>,
@@ -630,7 +644,35 @@ object BundleMerger {
         var unfit = 0
             private set
         var changed = false
-        private var cut = false
+        /** Objects were taken out, and with them goes what they streamed. */
+        private var trimmed = false
+        private val released = HashSet<Long>()
+        private val claimed = HashSet<Long>()
+
+        /**
+         * Lets the game's objects go that only the assets of [swap] used. Returns what the mod has to bring
+         * because a part changed before let go of it.
+         */
+        fun release(swap: PrefabSwap): Set<Long> {
+            val own = swap.members.values.flatMapTo(hashSetOf()) { it }
+            val lost = own.filterTo(hashSetOf()) { it in released }
+            claimed += own
+            val gone = swap.gone - claimed
+            if (gone.isNotEmpty()) {
+                borrowed.values.removeAll { (page, _) -> page.ids.any(gone::contains) }
+                overrides.keys.removeAll(gone)
+                sf.objects.removeAll { it.pathId in gone }
+                released += gone
+                trimmed = true
+                changed = true
+            }
+            return lost
+        }
+
+        /** Nodes of two versions of a prefab must never end up in one tree. */
+        fun verifyNodes() {
+            if (released.isNotEmpty() || sf.objects.any { it.pathId in touched && PrefabSwap.isNode(it.classId) }) PrefabSwap.verify(sf)
+        }
 
         /** Resolve only winning replacements against the pristine object, never a previous layer. */
         fun matchSkeletonVersions() {
@@ -672,6 +714,7 @@ object BundleMerger {
                 if (prior != null && id !in touched && id !in restreamed && !prior.contentEquals(current))
                     throw UnityFormatException("Object $id changed unexpectedly")
             }
+            remaining.keys.removeAll(released)
             if (remaining.isNotEmpty()) throw UnityFormatException("Merged bundle lost object ${remaining.keys.first()}")
             if (count != sf.objects.size) throw UnityFormatException("Object count mismatch after merge")
         }
@@ -682,37 +725,17 @@ object BundleMerger {
             val table = ParsedObject(sf, holder)
             val tree = table.tree ?: throw UnityFormatException("Missing type tree")
             val containers = table.value.list("m_Container") ?: throw UnityFormatException("Missing containers")
-            val preload = table.value.list("m_PreloadTable") ?: throw UnityFormatException("Missing preload table")
-            val listed = ArrayList<Any?>()
-            val moved = HashMap<Pair<Int, Int>, Int>()
-            fun move(holder: MutableMap<String, Any?>) {
-                val from = holder.int("preloadIndex")
-                val size = holder.int("preloadSize")
-                holder["preloadIndex"] = if (size <= 0) 0L else moved.getOrPut(from to size) {
-                    listed.size.also { listed.addAll(preload.subList(from, minOf(preload.size, from + size))) }
-                }.toLong()
-            }
             containers.retainAll { item ->
                 @Suppress("UNCHECKED_CAST")
                 val pair = item as Map<String, Any?>
                 val asset = pair.map("second")?.map("asset")
                 asset != null && asset.int("m_FileID") == 0 && BundleParts.key(bundle, pair.string("first").lowercase()) in keys
             }
-            for (item in containers) {
-                @Suppress("UNCHECKED_CAST")
-                move((item as Map<String, Any?>).map("second")!!)
-            }
-            table.value.map("m_MainAsset")?.let { main ->
-                main["preloadIndex"] = 0L
-                main["preloadSize"] = 0L
-                main.map("asset")?.let { it["m_FileID"] = 0L; it["m_PathID"] = 0L }
-            }
-            preload.clear()
-            preload.addAll(listed)
+            packPreloads(table.value)
             holder.data = TypeTreeValues.write(tree, table.value, sf.bigEndian, holder.dataSize)
             sf.objects.retainAll { it.pathId in ids || it.classId == ClassId.ASSET_BUNDLE }
             if (sf.objects.any { StreamRefs.mayHaveStreams(it.classId) && sf.typeOf(it)?.typeTree == null }) throw UnityFormatException("Missing type tree")
-            cut = true
+            trimmed = true
         }
 
         private fun current(id: Long): TextureData? {
@@ -895,6 +918,7 @@ object BundleMerger {
                 }
             }
             touched += info.pathId
+            released -= info.pathId
             changed = true
         }
 
@@ -904,7 +928,7 @@ object BundleMerger {
          */
         fun finish(): Map<String, List<ByteRegion>> {
             val streamObjects = sf.objects.filter { StreamRefs.mayHaveStreams(it.classId) }
-            val needsWork = cut || overrides.values.any { it.streams != null } || streamObjects.any { it.pathId in overrides }
+            val needsWork = trimmed || overrides.values.any { it.streams != null } || streamObjects.any { it.pathId in overrides }
             if (!needsWork) {
                 for ((pid, override) in overrides) encodeOverride(pid, override)
                 return emptyMap()
@@ -1130,8 +1154,87 @@ object BundleMerger {
             return converted
         }
 
-        /** Adds container entries for new objects and refreshes preload slices of changed ones. */
-        fun mergeAssetBundle(changed: Set<Long>, layerWarnings: MutableList<String>, added: Set<Long>) {
+        /**
+         * Lists the assets of [swap] the way the mod does. Their root can have another number than the game's,
+         * and an asset still listed by the old one would never show what the mod brings.
+         */
+        fun swapContainers(swap: PrefabSwap) {
+            val baseHolder = target.sf.objects.firstOrNull { it.classId == ClassId.ASSET_BUNDLE } ?: throw UnityFormatException("Missing game containers")
+            val tree = target.sf.typeOf(baseHolder)?.typeTree ?: throw UnityFormatException("Missing type tree")
+            val value = target.overrides[baseHolder.pathId]?.value ?: TypeTreeValues.read(tree, baseHolder, target.sf.bigEndian)
+            val containers = value.list("m_Container") ?: throw UnityFormatException("Missing game containers")
+            val preload = value.list("m_PreloadTable") ?: throw UnityFormatException("Missing preload table")
+            val info = AssetBundleInfo.read(mod) ?: throw UnityFormatException("Missing mod containers")
+            fun pptr(file: Int, path: Long): MutableMap<String, Any?> = linkedMapOf("m_FileID" to file.toLong(), "m_PathID" to path)
+            val incoming = info.containers.groupBy { it.path.lowercase() }.filterKeys { it in swap.paths }
+            val known = info.preload.mapNotNullTo(hashSetOf()) { (file, id) -> id.takeIf { file == 0 } }
+            val placed = HashSet<String>()
+            val listed = ArrayList<Any?>()
+            for (item in containers) {
+                @Suppress("UNCHECKED_CAST")
+                val path = (item as Map<String, Any?>).string("first")
+                val entries = incoming[path.lowercase()]
+                if (entries == null) listed += item
+                else if (placed.add(path.lowercase())) for (entry in entries) {
+                    val slice = info.preloadOf(entry).mapTo(linkedSetOf()) { (file, id) -> mapFile(file) to id }
+                    // Some tools add objects without listing them; the game then loads them late, if at all.
+                    swap.members[path.lowercase()].orEmpty().filter { it !in known }.mapTo(slice) { 0 to it }
+                    listed += linkedMapOf(
+                        "first" to UnityString.of(path),
+                        "second" to linkedMapOf(
+                            "preloadIndex" to preload.size.toLong(),
+                            "preloadSize" to slice.size.toLong(),
+                            "asset" to pptr(mapFile(entry.fileId), entry.pathId),
+                        ),
+                    )
+                    slice.forEach { (file, id) -> preload += pptr(file, id) }
+                }
+            }
+            containers.clear()
+            containers.addAll(listed)
+            packPreloads(value)
+            target.overrides[baseHolder.pathId] = Override(tree, value, null)
+            target.touched += baseHolder.pathId
+            target.changed = true
+        }
+
+        /**
+         * A figure of the stories has a list of faces, its body last, and the scripts ask for them by number. One drawn
+         * for an older version can have fewer than the scripts ask for now; its own first picture stands in for those.
+         */
+        fun fillFaces(swap: PrefabSwap) {
+            fun groups(file: SerializedFile, ids: Set<Long>): List<Pair<ParsedObject, MutableList<Any?>>> = file.objects.mapNotNull { obj ->
+                if (obj.classId != ClassId.MONO_BEHAVIOUR || obj.pathId !in ids) return@mapNotNull null
+                val parsed = ParsedObject(file, obj).takeIf { it.tree?.root?.children?.any { field -> field.name == FACES } == true } ?: return@mapNotNull null
+                parsed.value.list(FACES)?.let { parsed to it }
+            }
+            @Suppress("UNCHECKED_CAST")
+            fun faces(group: Any?): MutableList<Any?>? = (group as? Map<String, Any?>)?.list("sprites")
+            for (path in swap.paths) {
+                val (own, mine) = groups(target.sf, swap.members[path].orEmpty()).singleOrNull() ?: continue
+                val (_, game) = groups(target.original, swap.former[path].orEmpty()).singleOrNull() ?: continue
+                if (mine.isEmpty()) continue
+                var filled = false
+                for ((i, group) in game.withIndex()) {
+                    val wanted = faces(group)?.size ?: continue
+                    if (i >= mine.size) {
+                        @Suppress("UNCHECKED_CAST")
+                        mine += LinkedHashMap(mine.first() as Map<String, Any?>).also { it["sprites"] = faces(it)?.toMutableList() }
+                        filled = true
+                    }
+                    val list = faces(mine[i])?.takeIf { it.isNotEmpty() } ?: continue
+                    val first = list.first()
+                    while (list.size < wanted) {
+                        list.add(list.size - 1, first)
+                        filled = true
+                    }
+                }
+                if (filled) own.info.data = own.encode()
+            }
+        }
+
+        /** Adds container entries for new objects and refreshes preload slices of changed ones, but for the assets [swapped] already. */
+        fun mergeAssetBundle(changed: Set<Long>, layerWarnings: MutableList<String>, added: Set<Long>, swapped: Set<String> = emptySet()) {
             val modAbObj = mod.objects.firstOrNull { it.classId == ClassId.ASSET_BUNDLE } ?: return
             val baseAbObj = target.sf.objects.firstOrNull { it.classId == ClassId.ASSET_BUNDLE } ?: return
             val modTree = mod.typeOf(modAbObj)?.typeTree
@@ -1156,7 +1259,7 @@ object BundleMerger {
                 }
 
             for (entry in modInfo.containers) {
-                if (entry.fileId != 0) continue
+                if (entry.fileId != 0 || entry.path.lowercase() in swapped) continue
                 val extendOnly = partial || entry.pathId !in changed
                 if (extendOnly && added.isEmpty()) continue
                 var slice = modInfo.preloadOf(entry).map { (f, p) -> mapFile(f) to p }
@@ -1206,6 +1309,29 @@ object BundleMerger {
             target.changed = true
         }
     }
+}
+
+/** Leaves only what the containers list in the preload table of an AssetBundle. Equal slices are kept once. */
+private fun packPreloads(bundle: MutableMap<String, Any?>) {
+    val preload = bundle.list("m_PreloadTable") ?: throw UnityFormatException("Missing preload table")
+    val listed = ArrayList<Any?>()
+    val moved = HashMap<Pair<Int, Int>, Int>()
+    for (item in bundle.list("m_Container").orEmpty()) {
+        @Suppress("UNCHECKED_CAST")
+        val holder = (item as Map<String, Any?>).map("second")!!
+        val from = holder.int("preloadIndex")
+        val size = holder.int("preloadSize")
+        holder["preloadIndex"] = if (size <= 0) 0L else moved.getOrPut(from to size) {
+            listed.size.also { listed.addAll(preload.subList(from, minOf(preload.size, from + size))) }
+        }.toLong()
+    }
+    bundle.map("m_MainAsset")?.let { main ->
+        main["preloadIndex"] = 0L
+        main["preloadSize"] = 0L
+        main.map("asset")?.let { it["m_FileID"] = 0L; it["m_PathID"] = 0L }
+    }
+    preload.clear()
+    preload.addAll(listed)
 }
 
 private fun ByteArray?.contentEqualsNullable(other: ByteArray?): Boolean =

@@ -53,6 +53,7 @@ class AmrApplication : Application(), SingletonImageLoader.Factory, Configuratio
             kotlinx.coroutines.delay(8000)
             graph.library.verify().takeIf { it > 0 }?.let { graph.log.warn("Library folders changed: $it", "MOD") }
         }
+        warned = graph.operations.warnCrashing()
         // Let the activity's first traversal finish before starting the scheduler.
         // An idle handler also runs when a worker starts the process without an activity.
         android.os.Looper.myQueue().addIdleHandler {
@@ -75,6 +76,9 @@ class AmrApplication : Application(), SingletonImageLoader.Factory, Configuratio
         lateinit var graph: AppGraph
             private set
         lateinit var controller: GraphController
+            private set
+        /** Ends once it is known, and told, whether the game can crash on what an older version wrote. */
+        lateinit var warned: kotlinx.coroutines.Job
             private set
     }
 }

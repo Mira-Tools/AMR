@@ -419,6 +419,7 @@ object Shots {
         Shot("home-scrolled") { scroll(420) },
         Shot("home-fresh", Scenario.FRESH),
         Shot("home-updated", Scenario.UPDATED),
+        Shot("home-crashing", prepare = { it.makeCrashing(3) }),
         Shot("app-update", prepare = { it.release.value = it.sampleRelease }),
         Shot("recent-updates", prepare = { it.upgradedFrom = org.qaqrevival.amr.core.UpdateHistory.versions[3].version }),
         Shot("home-swiped", prepare = {

@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.qaqrevival.amr.AmrApplication
 import org.qaqrevival.amr.MainActivity
 import org.qaqrevival.amr.core.reason
@@ -110,6 +111,21 @@ class NotificationActionReceiver : BroadcastReceiver() {
     }
 }
 
+/** After an update of the app, whoever goes straight to the game is warned of files it can crash on. */
+class UpdatedReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
+        val pending = goAsync()
+        AmrApplication.graph.scope.launch {
+            try {
+                withTimeoutOrNull(9000) { AmrApplication.warned.join() }
+            } finally {
+                pending.finish()
+            }
+        }
+    }
+}
+
 /**
  * Background check: notices a game update and, when allowed, lays what is in use over the new files.
  * Needs root or an authorized file service. Otherwise it quietly does nothing.
@@ -125,13 +141,17 @@ class UpdateCheckWorker(context: Context, params: WorkerParameters) : CoroutineW
         runCatching { graph.operations.rotateDue() }.onFailure { graph.log.warn("Rotation: ${it.message}") }
         val report = runCatching { graph.operations.checkWhenIdle(session) }.getOrNull() ?: return Result.success()
         if (!report.needsRepair && !repairOnly) return Result.success()
+        fun remind() {
+            if (report.crashing.isNotEmpty()) Notifications.crashing(applicationContext, report.crashingFiles)
+            else Notifications.gameUpdated(applicationContext, report.newVersion, report.affectedMods.size)
+        }
         if (!repairOnly && !graph.settings.current.autoRepair) {
-            Notifications.gameUpdated(applicationContext, report.newVersion, report.affectedMods.size)
+            remind()
             return Result.success()
         }
         if (runCatching { session.fs.isRunning(session.server.packageName) }.getOrDefault(false) && !repairOnly) {
             // Do not pull files from under a running game; remind instead.
-            Notifications.gameUpdated(applicationContext, report.newVersion, report.affectedMods.size)
+            remind()
             return Result.success()
         }
         // Not allowed from the background on most phones. A repair fits in the minutes work gets there.
