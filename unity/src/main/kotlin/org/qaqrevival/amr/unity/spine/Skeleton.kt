@@ -241,13 +241,7 @@ class Slot(val data: SlotData, val bone: Bone) {
     fun setToSetupPose() {
         data.color.copyInto(color)
         data.darkColor?.copyInto(darkColor!!)
-        val name = data.attachmentName
-        if (name == null) {
-            setAttachment(null)
-        } else {
-            attachment = null
-            setAttachment(bone.skeleton.getAttachment(data.index, name))
-        }
+        attachment = bone.skeleton.setupAttachment(data.index)
         deformSize = 0
     }
 }
@@ -672,6 +666,8 @@ class Skeleton(val data: SkeletonData) {
     var y = 0f
     var scaleX = 1f
     var scaleY = 1f
+    /** What each slot starts every pose with, looked up once for a skin. */
+    private var setup: Array<Attachment?>? = null
     private val updateCache = ArrayList<Updatable>()
     private val updateCacheReset = ArrayList<Bone>()
 
@@ -692,6 +688,11 @@ class Skeleton(val data: SkeletonData) {
         updateCache()
     }
 
+    internal fun setupAttachment(slotIndex: Int): Attachment? {
+        val found = setup ?: Array(data.slots.size) { i -> data.slots[i].attachmentName?.let { getAttachment(i, it) } }.also { setup = it }
+        return found[slotIndex]
+    }
+
     fun getAttachment(slotIndex: Int, name: String): Attachment? =
         skin?.get(slotIndex, name) ?: data.defaultSkin?.get(slotIndex, name)
 
@@ -704,6 +705,7 @@ class Skeleton(val data: SkeletonData) {
             }
         }
         skin = newSkin
+        setup = null
         updateCache()
     }
 

@@ -567,6 +567,12 @@ private fun SpineControls(playback: SpinePlayback, overlay: Boolean) {
         }
         val names = remember(playback.spine) { animationNames(playback.spine) }
         if (names.size > 1) ChoiceStrip(names, names.indexOf(playback.animation)) { playback.play(names[it]) }
+        if (playback.skins.isNotEmpty()) {
+            // Without a skin there is something to see only when the skeleton has parts of its own.
+            val skins = (if (playback.spine.data.defaultSkin?.isEmpty == false) listOf(null) else emptyList()) + playback.skins
+            val plain = stringResource(R.string.viewer_skin_default)
+            ChoiceStrip(skins.map { it ?: plain }, skins.indexOf(playback.skin)) { playback.wear(skins[it]) }
+        }
     }
 }
 

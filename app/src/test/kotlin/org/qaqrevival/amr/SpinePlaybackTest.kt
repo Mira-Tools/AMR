@@ -128,4 +128,57 @@ class SpinePlaybackTest {
         assertFalse(playback.playing)
         assertEquals(0f, playback.time, 0f)
     }
+
+    @Test
+    fun aPreparedFrameIsTheOneThatWouldHaveComeAndGivesWayToTheUser() {
+        val ahead = playback(looping = true)
+        val plain = playback(looping = true)
+        ahead.tick(0f)
+        plain.tick(0f)
+        repeat(20) {
+            val shown = ahead.mesh
+            val time = ahead.time
+            ahead.prepare(0.016f)
+            assertEquals("nothing on screen changes", time, ahead.time, 0f)
+            assertTrue(shown === ahead.mesh && ahead.showPrepared() && shown !== ahead.mesh)
+            plain.tick(0.016f)
+            assertEquals(plain.time, ahead.time, 0f)
+        }
+        ahead.prepare(0.016f)
+        ahead.seek(0.5f)
+        assertFalse(ahead.showPrepared())
+        ahead.tick(0f)
+        assertEquals(50f, ahead.animator.skeleton.bones.single().x, 0.001f)
+        ahead.prepare(0.016f)
+        ahead.pause()
+        assertFalse(ahead.showPrepared())
+        assertEquals(0.5f, ahead.time, 0f)
+    }
+
+    @Test
+    fun theSkinAPrefabNamesIsWornElseOneOnlyWhenNothingShowsWithout() {
+        fun data(plain: Boolean, vararg named: String) = SkeletonData("3.8").apply {
+            bones += BoneData(0, "root", null)
+            slots += org.qaqrevival.amr.unity.spine.SlotData(0, "body", bones[0]).apply { attachmentName = "body" }
+            fun skin(name: String, filled: Boolean) = org.qaqrevival.amr.unity.spine.Skin(name).also { if (filled) it.set(0, "body", org.qaqrevival.amr.unity.spine.RegionAttachment(name, name)) }
+            defaultSkin = skin("default", plain).also { skins += it }
+            for (name in named) skins += skin(name, true)
+        }
+        assertEquals(null, data(true, "red", "blue").startSkin(null))
+        assertEquals("blue", data(true, "red", "blue").startSkin("blue"))
+        assertEquals("red", data(false, "red", "blue").startSkin("gone"))
+        assertEquals(null, data(true).startSkin("gone"))
+        val entry = SpineEntry("sample", SpineRole.OTHER, ObjectRef(0, 1), ObjectRef(0, 2), emptyList(), null, defaultSkin = "blue", mix = 0.4f)
+        val model = SpinePlayback(LoadedSpine(entry, data(true, "red", "blue"), emptyList()))
+        fun worn() = model.animator.skeleton.slots.single().attachment?.name
+        assertEquals(0.4f, model.animator.mixDuration, 0f)
+        assertEquals("blue", worn())
+        model.wear("red")
+        model.tick(0f)
+        assertEquals("red", worn())
+        model.wear(null)
+        model.tick(0f)
+        assertEquals("default", worn())
+        assertEquals(listOf("red", "blue"), model.skins)
+    }
 }

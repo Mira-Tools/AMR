@@ -39,7 +39,7 @@ class LoadedSpine(
     val widths = IntArray(pages.size) { pages[it]?.width ?: 0 }
     val heights = IntArray(pages.size) { pages[it]?.height ?: 0 }
     // Reopening a model starts a new animation, but the framing of its initial pose is fixed.
-    private val sampled = lazy { SpineMesh.bounds(data, null, startAnimation(this)) }
+    private val sampled = lazy { SpineMesh.bounds(data, data.startSkin(entry.defaultSkin), startAnimation(this)) }
     internal val initialBounds: FloatArray? get() = entry.view ?: if (sampled.isInitialized()) sampled.value else null
     internal fun measureBounds(): FloatArray = entry.view ?: sampled.value
 }
@@ -386,6 +386,7 @@ fun startAnimation(spine: LoadedSpine): String? {
 object SpineSnapshot {
     fun render(spine: LoadedSpine, media: ViewerMedia, maxSide: Int): ImageBitmap? {
         val animator = SpineAnimator(spine.data)
+        spine.data.startSkin(spine.entry.defaultSkin)?.let(animator::setSkin)
         animator.play(startAnimation(spine), loop = true, crossfade = false)
         animator.apply()
         val mesh = SpineMesh()

@@ -47,6 +47,10 @@ class SpineEntry(
      */
     val view: FloatArray? = null,
     private val prefabSubject: String? = null,
+    /** The skin the prefab names, for a skeleton that has several. */
+    val defaultSkin: String? = null,
+    /** Seconds the game blends from one animation to the next, when the bundle says. */
+    val mix: Float? = null,
 ) {
     /** The outfit/form: render prefixes are removed and `sp_` becomes the pictures' `_sp` suffix. */
     val subject: String
@@ -207,7 +211,7 @@ class BundleContents private constructor(
         private class Mat(val name: String, val main: ObjectRef?, val alpha: ObjectRef?, val straight: Boolean)
         /** [rect] is in pixels of the page, which has [scale] of them for each one the sprite is measured in. */
         private class Sprite(val ref: ObjectRef, val name: String, val texture: ObjectRef?, val alpha: ObjectRef?, val rect: FloatArray, val scale: Float)
-        private class SkelAsset(val ref: ObjectRef, val name: String, val skel: ObjectRef?, val atlases: List<ObjectRef>, val scale: Float)
+        private class SkelAsset(val ref: ObjectRef, val name: String, val skel: ObjectRef?, val atlases: List<ObjectRef>, val scale: Float, val mix: Float?)
         /**
          * The camera of animated artwork: [size] is half its height in world units; it renders into
          * a texture of [textureWidth]×[textureHeight] pixels, which the game shows [displaySize] pixels
@@ -337,6 +341,7 @@ class BundleContents private constructor(
             val shownBy = HashMap<ObjectRef, Pair<ObjectRef?, String?>>()
             // skeleton data asset → the component showing it, which a camera points at
             val componentOf = HashMap<ObjectRef, ObjectRef>()
+            val skinOf = HashMap<ObjectRef, String>()
             val cameras = ArrayList<Camera>()
             val goComponents = HashMap<ObjectRef, List<ObjectRef>>()
             val faceGroups = ArrayList<Map<String, Any?>>()
@@ -426,7 +431,7 @@ class BundleContents private constructor(
                             v.containsKey("skeletonJSON") -> skelAssets[self] = SkelAsset(
                                 self, v.string("m_Name"), ref(v.map("skeletonJSON")),
                                 v.list("atlasAssets").orEmpty().mapNotNull { @Suppress("UNCHECKED_CAST") ref(it as? Map<String, Any?>) },
-                                v.f("scale").takeIf { it > 0f } ?: 0.01f,
+                                v.f("scale").takeIf { it > 0f } ?: 0.01f, (v["defaultMix"] as? Number)?.toFloat()?.takeIf { it in 0f..2f },
                             )
                             v.containsKey("atlasFile") && v.containsKey("materials") -> atlasAssets[self] = AtlasAsset(
                                 ref(v.map("atlasFile")),
@@ -438,6 +443,7 @@ class BundleContents private constructor(
                                 if (asset !in shownBy) {
                                     shownBy[asset] = ref(v.map("m_GameObject")) to animation
                                     componentOf[asset] = self
+                                    v.string("initialSkinName").takeIf { it.isNotEmpty() && it != "default" }?.let { skinOf[asset] = it }
                                 }
                             }
                             v.containsKey("_cameraSize") -> ref(v.map("_skeleton"))?.let { skeleton ->
@@ -501,7 +507,7 @@ class BundleContents private constructor(
                 val camera = componentOf[asset.ref]?.let { c -> cameras.firstOrNull { it.skeleton == c } }
                 val view = if (camera != null && holder != null) viewOf(files, camera, asset.scale, goComponents[holder].orEmpty()) else null
                 val role = roleOf(name, holder?.let { gameObjects[it] }, abName)
-                spines += SpineEntry(name, role, skel, atlas, pages, animation, view, modelOwner(skel, role))
+                spines += SpineEntry(name, role, skel, atlas, pages, animation, view, modelOwner(skel, role), skinOf[asset.ref], asset.mix)
             }
             // Bundles without Spine components (or made by tools that drop them): pair by name.
             val skelTexts = textAssets.filter { (ref, t) -> ref !in usedTexts && t.first.endsWith(".skel", true) }

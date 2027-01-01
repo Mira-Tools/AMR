@@ -396,20 +396,24 @@ class ClippingAttachment(name: String) : VertexAttachment(name) {
 // ---- skins, animations, skeleton data ------------------------------------------------------
 
 class Skin(val name: String) {
-    private val attachments = HashMap<Int, LinkedHashMap<String, Attachment>>()
+    /** By slot index: a pose looks up every slot, every frame. */
+    private var attachments = arrayOfNulls<LinkedHashMap<String, Attachment>>(16)
     val bones = ArrayList<BoneData>()
     val constraints = ArrayList<ConstraintData>()
 
     fun set(slotIndex: Int, name: String, attachment: Attachment) {
-        attachments.getOrPut(slotIndex) { LinkedHashMap() }[name] = attachment
+        if (slotIndex >= attachments.size) attachments = attachments.copyOf(maxOf(slotIndex + 1, attachments.size * 2))
+        (attachments[slotIndex] ?: LinkedHashMap<String, Attachment>().also { attachments[slotIndex] = it })[name] = attachment
     }
 
-    fun get(slotIndex: Int, name: String): Attachment? = attachments[slotIndex]?.get(name)
+    fun get(slotIndex: Int, name: String): Attachment? = attachments.getOrNull(slotIndex)?.get(name)
 
-    fun attachmentsOf(slotIndex: Int): Collection<Attachment> = attachments[slotIndex]?.values.orEmpty()
+    fun attachmentsOf(slotIndex: Int): Collection<Attachment> = attachments.getOrNull(slotIndex)?.values.orEmpty()
+
+    val isEmpty: Boolean get() = attachments.all { it.isNullOrEmpty() }
 
     fun forEach(action: (slotIndex: Int, name: String, attachment: Attachment) -> Unit) {
-        attachments.forEach { (slot, map) -> map.forEach { (name, attachment) -> action(slot, name, attachment) } }
+        attachments.forEachIndexed { slot, map -> map?.forEach { (name, attachment) -> action(slot, name, attachment) } }
     }
 }
 
@@ -439,6 +443,15 @@ class SkeletonData(val version: String) {
     val pathConstraints = ArrayList<PathConstraintData>()
 
     fun findSkin(name: String?): Skin? = skins.firstOrNull { it.name == name }
+
+    /** The skins there are to choose between besides the default one, which every skin builds on. */
+    val namedSkins: List<String> get() = skins.filter { it !== defaultSkin && it.name.isNotEmpty() && it.name != "default" }.map { it.name }
+
+    /** The skin to show first: the one asked for, else none, unless there is nothing to see without one. */
+    fun startSkin(wanted: String?): String? {
+        if (wanted != null && wanted in namedSkins) return wanted
+        return if (defaultSkin?.isEmpty != false) namedSkins.firstOrNull() else null
+    }
     fun findAnimation(name: String?): Animation? = animations.firstOrNull { it.name == name }
 }
 
