@@ -517,7 +517,7 @@ fun PartPage(logical: String, key: String, title: String? = null, subtitle: Stri
             val quality = QualityScope(logical = path, part = part)
             // What is in use leads; the game's own (null) comes before the candidates not in use.
             val versions: List<LibraryMod?> = if (absent) slot.offers else
-                slot.offers.filter { it.id in first } + null + slot.offers.filter { it.id !in first }
+                slot.offers.filter { it.id in first } + null + slot.offers.filter { it.id !in first }.sortedByDescending { it.info.pinned }
             // Beside each other they can be compared at a glance; one alone keeps to a width it can be seen at.
             val columns = minOf(cardColumns(), versions.size)
             PageScaffold(
@@ -528,6 +528,7 @@ fun PartPage(logical: String, key: String, title: String? = null, subtitle: Stri
                     if (ready && !absent && ArtworkQuality.supportsMod(path)) {
                         QualityToggle(quality, stringResource(if (whole) R.string.quality_bundle else R.string.quality_part))
                     }
+                    if (ready && !absent && slot.offers.isNotEmpty()) RotationButton(slot.ref)
                 },
             ) { padding, modifier ->
                 LazyColumn(modifier = modifier, contentPadding = padding) {
@@ -580,7 +581,7 @@ fun PartPage(logical: String, key: String, title: String? = null, subtitle: Stri
                             val status = statusOf(mod, applied, update)
                             VersionCard(
                                 title = versionName(mod, slot.offers),
-                                summary = listOfNotNull(mod.info.author.takeIf { it.isNotBlank() }, dateTime(mod.info.importedAt)).joinToString(" · "),
+                                summary = (listOfNotNull(mod.info.author.takeIf { it.isNotBlank() }, dateTime(mod.info.importedAt)) + mod.info.labels.map { "#$it" }).joinToString(" · "),
                                 used = used,
                                 comparisons = { comparisons(ViewerTarget.mod(mod.id)) },
                                 enabled = busy == null && (used || mod.canUse),
@@ -588,7 +589,10 @@ fun PartPage(logical: String, key: String, title: String? = null, subtitle: Stri
                                 onUse = { if (used) actions.choose(emptyList(), listOf(mod.id)) else actions.choose(listOf(mod.id)) },
                                 onOpen = { navigator.push(Route.Mod(mod.id)) },
                                 onMenu = { showMenu(mod.id) },
-                                tags = { if (status?.needsAttention == true) StatusTag(status) },
+                                tags = {
+                                    if (mod.info.pinned) Tag(stringResource(R.string.mod_pinned))
+                                    if (status?.needsAttention == true) StatusTag(status)
+                                },
                             ) { preview(ViewerTarget.mod(mod.id), mod) }
                         }
                     }

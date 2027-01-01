@@ -2,8 +2,11 @@ package org.qaqrevival.amr.library
 
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -36,16 +39,18 @@ internal data class Choices(val chosen: Map<String, String> = emptyMap(), val ke
  * The versions there are, in app-specific external storage, each in the folder [Shelf] gives it:
  * `version.json`, its file and `previews/`. Which of them the game uses is kept in internal storage.
  */
-class ModLibrary private constructor(folder: Lazy<File>, private val choicesFile: File) {
+class ModLibrary private constructor(folder: Lazy<File>, private val choicesFile: File, private val index: LibraryIndex? = null) {
     val root by folder
     private var labels: Context? = null
     private var audit: OperationLog? = null
 
     constructor(root: File, choicesFile: File) : this(lazyOf(root), choicesFile)
+    internal constructor(root: File, choicesFile: File, index: LibraryIndex) : this(lazyOf(root), choicesFile, index)
 
     constructor(context: Context, log: OperationLog, storage: () -> File) : this(
         lazy { File(storage(), "library") },
         File(context.filesDir, "state/parts.json"),
+        LibraryIndex(File(context.filesDir, "state/library.json")),
     ) {
         audit = log
         labels = context
@@ -108,30 +113,113 @@ class ModLibrary private constructor(folder: Lazy<File>, private val choicesFile
     /** Where a version is put together before [store] moves it to its place. */
     internal fun incoming(id: String) = File(root, "$INCOMING/$id")
 
+    /** Records as they are on disk, before anything the game's lists add to them. */
+    private val records = ConcurrentHashMap<String, LibraryIndex.Entry>()
+
+    /** The folders under the root that hold a version. */
+    private fun versionFolders(): List<File> {
+        val found = ArrayList<File>()
+        fun walk(dir: File, depth: Int) {
+            for (child in dir.listFiles().orEmpty()) {
+                if (child.name == Shelf.RECORD) found += dir
+                else if (depth < Shelf.DEPTH && child.name != PREVIEWS && '.' != child.name.first() && child.isDirectory) walk(child, depth + 1)
+            }
+        }
+        walk(root, 0)
+        return found
+    }
+
+    private fun entry(dir: File): LibraryIndex.Entry? {
+        val record = File(dir, Shelf.RECORD)
+        // Taken before reading: a record that changes meanwhile is read again the next time.
+        val modified = record.lastModified()
+        val length = record.length()
+        return read(dir)?.let { LibraryIndex.Entry(dir.relativeTo(root).invariantSeparatorsPath, modified, length, it) }
+    }
+
+    private suspend fun entries(dirs: List<File>): List<LibraryIndex.Entry> = coroutineScope {
+        val readers = Dispatchers.IO.limitedParallelism(8)
+        dirs.chunked(64).map { part -> async(readers) { part.mapNotNull(::entry) } }.awaitAll().flatten()
+    }
+
+    private class Read(val entries: List<LibraryIndex.Entry>, val indexed: Boolean)
+
+    private suspend fun readAll(): Read = withContext(Dispatchers.IO) {
+        index?.read(root)?.let { Read(it, true) } ?: Read(entries(versionFolders()), false)
+    }
+
+    @Volatile private var early: Deferred<Read>? = null
+
+    /** Starts reading while what [load] also waits for is still being read. */
+    fun prepare(scope: CoroutineScope) {
+        early = scope.async(Dispatchers.IO) { readAll() }
+    }
+
+    private fun savedChoices(): Choices =
+        choicesFile.readDurably { AppJson.decodeFromString(Choices.serializer(), it.readBytes().decodeToString()) } ?: Choices()
+
+    private fun changing() {
+        index?.changing(root) { records.values.toList() }
+    }
+
     /** Reads every record. [ready] is false while an older library still waits to be converted. */
     suspend fun load(ready: Boolean = true) = withContext(Dispatchers.IO) {
+        // While an older library is converted its folders change without a word to this class.
+        if (!ready) index?.forget()
+        val read = early?.await()?.takeIf { ready || !it.indexed } ?: readAll()
+        early = null
         mutex.withLock {
             root.mkdirs()
             File(root, INCOMING).deleteRecursively()
             associations.clear()
             folders.clear()
-            val found = ArrayList<File>()
-            fun walk(dir: File, depth: Int) {
-                for (child in dir.listFiles().orEmpty()) {
-                    if (child.name == Shelf.RECORD) found += dir
-                    else if (depth < Shelf.DEPTH && child.name != PREVIEWS && '.' != child.name.first() && child.isDirectory) walk(child, depth + 1)
-                }
+            records.clear()
+            val infos = read.entries.distinctBy { it.info.id }.map { entry ->
+                records[entry.info.id] = entry
+                val dir = File(root, entry.path)
+                folders[entry.info.id] = dir
+                entry.info.copy(tags = listOf(ContentTypes.classify(entry.info.file.logical))) to dir
             }
-            walk(root, 0)
-            val readers = Dispatchers.IO.limitedParallelism(8)
-            val infos = found.chunked(64).map { part -> async(readers) { part.mapNotNull { dir -> read(dir)?.let { it to dir } } } }.awaitAll().flatten()
-            for ((info, dir) in infos) folders[info.id] = dir
-            val saved = choicesFile.readDurably { AppJson.decodeFromString(Choices.serializer(), it.readBytes().decodeToString()) } ?: Choices()
-            val listed = infos.distinctBy { it.first.id }.map { associations.attach(it.first) }
+            val saved = savedChoices()
+            val listed = infos.map { associations.attach(it.first) }
             kept = saved.kept
             // The map is read by its versions: one whose game file was renamed since still holds its parts.
             publish(listed, choose(listed.map { LibraryMod(it) }, saved.chosen.values.distinct()))
             _loaded.value = ready
+        }
+        if (!read.indexed && ready) index?.let { file -> runCatching { file.write(root, records.values.toList()) } }
+    }
+
+    /**
+     * Compares the folders with what the library was opened from, for a file that was moved or
+     * deleted behind the app's back. Returns how many versions that changed.
+     */
+    suspend fun verify(): Int = withContext(Dispatchers.IO) {
+        if (index == null) return@withContext 0
+        val known = records.toMap()
+        val byPath = known.values.associateBy { it.path }
+        val dirs = versionFolders()
+        val there = dirs.mapTo(HashSet()) { it.relativeTo(root).invariantSeparatorsPath }
+        val read = entries(dirs.filter { dir ->
+            val old = byPath[dir.relativeTo(root).invariantSeparatorsPath]
+            val record = File(dir, Shelf.RECORD)
+            old == null || old.modified != record.lastModified() || old.length != record.length()
+        })
+        val gone = known.values.filter { it.path !in there }.map { it.info.id }
+        if (read.isEmpty() && gone.isEmpty()) return@withContext 0
+        mutex.withLock {
+            // What the app itself changed meanwhile is right already.
+            val lost = gone.filterTo(HashSet()) { records[it] === known[it] && !File(dir(it), Shelf.RECORD).isFile }
+            val new = read.filter { records[it.info.id] === known[it.info.id] && File(File(root, it.path), Shelf.RECORD).isFile }
+            if (lost.isEmpty() && new.isEmpty()) return@withLock 0
+            changing()
+            for (id in lost) { associations.forget(id); folders.remove(id); records.remove(id) }
+            for (entry in new) { records[entry.info.id] = entry; folders[entry.info.id] = File(root, entry.path) }
+            val saved = savedChoices()
+            val changed = new.associate { entry -> entry.info.id to associations.attach(entry.info.copy(tags = listOf(ContentTypes.classify(entry.info.file.logical)))) }
+            val infos = currentInfos().filter { it.id !in lost && it.id !in changed } + changed.values
+            publish(infos, choose(infos.map { LibraryMod(it) }, (inUse() + saved.chosen.values).distinct()))
+            lost.size + new.size
         }
     }
 
@@ -139,7 +227,6 @@ class ModLibrary private constructor(folder: Lazy<File>, private val choicesFile
     private fun read(dir: File): ModInfo? = runCatching {
         AppJson.decodeFromString(ModInfo.serializer(), File(dir, Shelf.RECORD).readText())
     }.onFailure { audit?.warn("Unreadable record · $dir · ${it.message}", "MOD") }.getOrNull()
-        ?.let { it.copy(tags = listOf(ContentTypes.classify(it.file.logical))) }
 
     private fun inUse(): Set<String> = buildSet {
         for (mod in _mods.value) if (mod.inUse) add(mod.id)
@@ -176,8 +263,21 @@ class ModLibrary private constructor(folder: Lazy<File>, private val choicesFile
     /** The versions the game is to have, always in the same order: only compatible edits may share a part. */
     fun chosen(): List<LibraryMod> = _mods.value.filter { it.inUse }.sortedWith(ORDER)
 
-    private fun write(dir: File, info: ModInfo) =
+    private fun save(dir: File, info: ModInfo) =
         File(dir, Shelf.RECORD).writeTextAtomically(AppJson.encodeToString(ModInfo.serializer(), info))
+
+    private fun write(dir: File, info: ModInfo) {
+        changing()
+        save(dir, info)
+        note(dir, info)
+    }
+
+    /** Remembers the record of a version that is in [dir] now. */
+    private fun note(dir: File, info: ModInfo) {
+        if (index == null) return
+        val record = File(dir, Shelf.RECORD)
+        records[info.id] = LibraryIndex.Entry(dir.relativeTo(root).invariantSeparatorsPath, record.lastModified(), record.length(), info)
+    }
 
     /**
      * Moves a version put together in its [incoming] folder to its place, record included, without
@@ -186,17 +286,20 @@ class ModLibrary private constructor(folder: Lazy<File>, private val choicesFile
      */
     suspend fun store(info: ModInfo): ModInfo = withContext(Dispatchers.IO) {
         val staged = incoming(info.id)
-        write(staged, info)
+        // On record only once it is in its place.
+        save(staged, info)
         folders.remove(info.id)?.deleteRecursively()
         folders[info.id] = place(staged, info)
         info
     }
 
     private fun place(staged: File, info: ModInfo): File {
+        changing()
         val target = File(root, Shelf.path(info))
         target.parentFile?.mkdirs()
         if (target.isDirectory) target.deleteRecursively()
         if (!staged.renameTo(target)) throw IOException("Cannot move $staged to $target")
+        note(target, info)
         return target
     }
 
@@ -272,6 +375,7 @@ class ModLibrary private constructor(folder: Lazy<File>, private val choicesFile
             check(old.layerKey == layer && old.id != next.id && !next.inUse)
             check(old.info.slots.size == 1 && old.info.slots == next.info.slots && fileOf(next.info).isFile)
             val source = folders.getValue(old.id)
+            changing()
             val archived = File(replacedRoot, replacement)
             archived.parentFile?.mkdirs()
             check(!archived.exists() && source.renameTo(archived)) { "Cannot archive ${old.info.name}" }
@@ -287,6 +391,7 @@ class ModLibrary private constructor(folder: Lazy<File>, private val choicesFile
             }
             kept = marked
             folders.remove(old.id)
+            records.remove(old.id)
             associations.forget(old.id)
             _mods.value = updated
             clearEmpty(source)
@@ -329,6 +434,7 @@ class ModLibrary private constructor(folder: Lazy<File>, private val choicesFile
 
     suspend fun delete(ids: Collection<String>, part: PartRef? = null) = withContext(Dispatchers.IO) {
         mutex.withLock {
+            changing()
             val removed = _mods.value.associateBy { it.id }
             if (part != null) require(removed[ids.singleOrNull()]?.info?.slots?.singleOrNull() == part)
             for (id in ids) {
@@ -338,8 +444,11 @@ class ModLibrary private constructor(folder: Lazy<File>, private val choicesFile
                 if (dir.deleteRecursively()) audit?.info("${labels?.getString(R.string.op_delete)} · $detail", "MOD")
                 else audit?.warn("Delete failed · $detail", "MOD")
                 folders.remove(id)
+                records.remove(id)
                 clearEmpty(dir)
             }
+            // Many take longer than the index waits; what it saved meanwhile lists some that are gone.
+            changing()
             val deleted = ids.toSet()
             kept = kept - deleted
             _mods.value = _mods.value.filterNot { it.id in deleted }

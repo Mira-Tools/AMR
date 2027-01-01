@@ -18,7 +18,12 @@ data class OperationResult(
     val message: String,
     val success: Boolean,
     val details: List<String> = emptyList(),
+    /** The change of the choices this was, which can be undone from its message. */
+    val undo: String? = null,
 )
+
+/** Whether a change can be written now: it is, it is asked how, or it waits for the game to be closed. */
+enum class GateState { OPEN, ASKING, WAITING }
 
 data class LockedArchive(val id: Int, val name: String, val wrong: Boolean = false)
 data class PasswordRequest(val sessionId: String, val archives: List<LockedArchive>, val imported: Int)

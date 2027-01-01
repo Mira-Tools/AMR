@@ -97,6 +97,7 @@ private fun VersionContent(mod: LibraryMod, status: ModStatus?, named: Boolean, 
             }
         }
         Row(Modifier.padding(start = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (info.pinned) Tag(stringResource(R.string.mod_pinned))
             if (attention) Tag(stringResource(R.string.tag_attention), color = AmrColors.Warning)
             when {
                 status == null -> Unit

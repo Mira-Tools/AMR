@@ -50,6 +50,9 @@ data class AppInfo(
 interface AmrController {
     val info: AppInfo
 
+    /** Presets, rotations, history, backups and the rest that works on the library as a whole. */
+    val tools: LibraryTools
+
     // ---- state ---------------------------------------------------------------------------------
     val settings: StateFlow<AppSettings>
     val game: StateFlow<GameStatus>
@@ -199,7 +202,7 @@ interface AmrController {
 
     // ---- settings ------------------------------------------------------------------------------
     fun setServer(server: GameServer)
-    fun setStopGame(value: Boolean)
+    fun setWhileRunning(value: org.qaqrevival.amr.core.WhileRunning)
     fun setBackgroundCheck(value: Boolean)
     fun setCheckInterval(hours: Int)
     fun setAutoRepair(value: Boolean)
@@ -213,11 +216,8 @@ interface AmrController {
     fun setKeepBackups(count: Int)
 
     // ---- data ----------------------------------------------------------------------------------
-    suspend fun backupSize(): Long
     /** Drops backups nothing in use needs; returns the bytes freed. */
     suspend fun clearBackups(): Long
-    /** Bytes kept of the library as an older version of the app had it; 0 without any. */
-    suspend fun libraryBackupSize(): Long
     /** Puts the older library back and closes the app. */
     fun restoreLibrary()
     /** The older library can not be put back after this. */

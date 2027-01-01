@@ -87,6 +87,7 @@ class FakeController(private val scope: CoroutineScope, scenario: Scenario, data
 
     override val info = AppInfo(UpdateHistory.versions.first().version, 1, "359dc41a2b7c", "Mira-Tools/AMR", "16", 36)
     var upgradedFrom: String? = null
+    override val tools by lazy { FakeTools(this, scope) }
     override suspend fun unseenUpdates() = UpdateHistory.since(upgradedFrom, info.versionName, upgradedFrom != null)
     override fun dismissUpdates() { upgradedFrom = null }
     override fun installAppUpdate(release: AppRelease) = operate("更新 AMR", 5, "下载更新", detailed = true) { this.release.value = null }
@@ -260,7 +261,7 @@ class FakeController(private val scope: CoroutineScope, scenario: Scenario, data
     }
 
     /** Runs a pretend operation of [steps] steps, then [finish]. */
-    private fun operate(title: String, steps: Int, message: String, detailed: Boolean = false, finish: () -> Unit = {}) {
+    internal fun operate(title: String, steps: Int, message: String, detailed: Boolean = false, undo: String? = null, finish: () -> Unit = {}) {
         scope.launch {
             stopped = false
             for (step in 0 until steps) {
@@ -271,7 +272,7 @@ class FakeController(private val scope: CoroutineScope, scenario: Scenario, data
             finish()
             applied.value = SampleData.applied(mods.value)
             progress.value = null
-            results.emit(OperationResult(title, message, true))
+            results.emit(OperationResult(title, message, true, undo = undo))
         }
     }
 
@@ -380,9 +381,15 @@ class FakeController(private val scope: CoroutineScope, scenario: Scenario, data
 
     override fun choose(use: Collection<String>, drop: Collection<String>) {
         if (use.isEmpty() && drop.isEmpty()) return
+        choose(use, drop, org.qaqrevival.amr.library.ChangeCause())
+    }
+
+    fun choose(use: Collection<String>, drop: Collection<String>, cause: org.qaqrevival.amr.library.ChangeCause) {
+        val before = mods.value.filter { it.inUse }.mapTo(HashSet()) { it.id }
         val chosen = choose(mods.value, use, drop)
         mods.update { list -> list.map { it.copy(inUse = it.id in chosen) } }
-        operate("应用 MOD", 3, "替换 1 个文件") { applied.value = SampleData.applied(mods.value) }
+        tools.record(cause, before)
+        operate("应用 MOD", 3, "替换 1 个文件", undo = tools.history.value.entries.firstOrNull()?.id) { applied.value = SampleData.applied(mods.value) }
     }
 
     override suspend fun pickPreviewImages(): List<String> =
@@ -524,7 +531,7 @@ class FakeController(private val scope: CoroutineScope, scenario: Scenario, data
         game.update { it.copy(server = server) }
     }
 
-    override fun setStopGame(value: Boolean) = settings.update { it.copy(stopGameBeforeApply = value) }
+    override fun setWhileRunning(value: org.qaqrevival.amr.core.WhileRunning) = settings.update { it.copy(whileRunning = value) }
     override fun setBackgroundCheck(value: Boolean) = settings.update { it.copy(backgroundCheck = value) }
     override fun setCheckInterval(hours: Int) = settings.update { it.copy(checkIntervalHours = hours) }
     override fun setAutoRepair(value: Boolean) = settings.update { it.copy(autoRepair = value) }
@@ -544,15 +551,12 @@ class FakeController(private val scope: CoroutineScope, scenario: Scenario, data
         Locale.setDefault(if (language == AppLanguage.ENGLISH) Locale.ENGLISH else Locale.SIMPLIFIED_CHINESE)
     }
 
-    override suspend fun backupSize(): Long = applied.value.bundles.values.sumOf { it.originalSize }
-
     override suspend fun clearBackups(): Long {
         delay(300)
         return 312_000_000
     }
 
     var libraryBackup = 1_260_000_000L
-    override suspend fun libraryBackupSize(): Long = libraryBackup
     override fun restoreLibrary() = operate("恢复旧 MOD 库", 4, "已恢复旧 MOD 库")
     override suspend fun deleteLibraryBackup() {
         delay(300)

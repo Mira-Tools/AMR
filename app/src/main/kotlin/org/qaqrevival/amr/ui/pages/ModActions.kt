@@ -131,6 +131,11 @@ internal fun EditSheet(show: Boolean, info: ModInfo, onDismiss: () -> Unit) {
     key(info.id, show) {
         val name = rememberTextFieldState(info.name)
         val description = rememberTextFieldState(info.description)
+        val author = rememberTextFieldState(info.author)
+        val note = rememberTextFieldState(info.note)
+        val labels = rememberTextFieldState(info.labels.joinToString(" "))
+        val link = rememberTextFieldState(info.link)
+        val badLink = stringResource(R.string.link_invalid)
         var images by rememberSaveable { mutableStateOf(ArrayList(info.previews)) }
         val pager = rememberPagerState { images.size }
 
@@ -166,7 +171,10 @@ internal fun EditSheet(show: Boolean, info: ModInfo, onDismiss: () -> Unit) {
             confirmEnabled = !busy && name.text.isNotBlank(),
             onConfirm = {
                 runEdit {
+                    val page = link.text.toString().trim()
+                    if (page.isNotEmpty() && org.qaqrevival.amr.library.pageLink(page) == null) error(badLink)
                     amr.edit(info.id, name.text.toString(), description.text.toString(), images)
+                    amr.tools.describe(info.id, author.text.toString(), note.text.toString(), splitLabels(labels.text.toString()), page)
                     onDismiss()
                 }
             },
@@ -176,6 +184,13 @@ internal fun EditSheet(show: Boolean, info: ModInfo, onDismiss: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 GlassTextField(state = name, label = stringResource(R.string.mod_name), lineLimits = TextFieldLineLimits.SingleLine, modifier = Modifier.fillMaxWidth())
+                GlassTextField(
+                    state = note, label = stringResource(R.string.mod_note),
+                    lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 1, maxHeightInLines = 6), modifier = Modifier.fillMaxWidth(),
+                )
+                GlassTextField(state = labels, label = stringResource(R.string.mod_labels), lineLimits = TextFieldLineLimits.SingleLine, modifier = Modifier.fillMaxWidth())
+                GlassTextField(state = author, label = stringResource(R.string.mod_author), lineLimits = TextFieldLineLimits.SingleLine, modifier = Modifier.fillMaxWidth())
+                GlassTextField(state = link, label = stringResource(R.string.mod_link), lineLimits = TextFieldLineLimits.SingleLine, modifier = Modifier.fillMaxWidth())
                 GlassTextField(
                     state = description, label = stringResource(R.string.mod_description),
                     lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 3, maxHeightInLines = 8),
@@ -232,6 +247,10 @@ internal fun EditSheet(show: Boolean, info: ModInfo, onDismiss: () -> Unit) {
         }
     }
 }
+
+/** Tags are typed one after the other; `#` before one is only habit. */
+internal fun splitLabels(text: String): List<String> =
+    text.split(Regex("""[\s,，、;；]+""")).map { it.trimStart('#', '＃').trim() }.filter { it.isNotEmpty() }.distinct()
 
 @Composable
 private fun PreviewButton(modifier: Modifier, enabled: Boolean, onClick: () -> Unit, content: @Composable () -> Unit) {

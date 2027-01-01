@@ -280,10 +280,13 @@ class ApplyEngine(
                                 if (fs.md5(path) == original.md5) {
                                     strangers[key]?.let { returned[key] = it.modified }
                                 } else if (original.location == OriginalLocation.APK) {
-                                    // The game goes back to the file in its APK once ours is gone.
-                                    if (!fs.delete(path)) throw IOException(texts.get(R.string.sync_failed_log, info.logical))
-                                    listChanges[key] = original.md5 to original.bytes.size.toLong()
-                                    restored += display
+                                    // The game goes back to the file in its APK once this one is gone. A copy in the backups tells
+                                    // that this app replaced the file; nothing does here, so it goes only when everything is taken back.
+                                    if (clearQuality) {
+                                        if (!fs.delete(path)) throw IOException(texts.get(R.string.sync_failed_log, info.logical))
+                                        listChanges[key] = original.md5 to original.bytes.size.toLong()
+                                        restored += display
+                                    }
                                 } else {
                                     putBack(session, info, original.bytes, original.md5, listChanges, returned)
                                     restored += display
@@ -442,9 +445,9 @@ class ApplyEngine(
         return record.enhancementVersion < HD_VERSION || record.hdModel != hdModel() || missing < record.hdWaiting
     }
 
-    /** Files whose enlarged pages are to be computed or put in place, the ones in use first. */
-    fun hdOutdated(session: GameSession): List<String> = applied.load(session.server).bundles.filterValues { it.wantsNewPages() }
-        .entries.sortedBy { it.value.layers.isEmpty() }.map { it.key }
+    /** Files whose enlarged pages are to be computed or put in place: with [used] those a version is laid over, without the game's own. */
+    fun hdOutdated(session: GameSession, used: Boolean = true): List<String> =
+        applied.load(session.server).bundles.filterValues { it.layers.isNotEmpty() == used && it.wantsNewPages() }.keys.toList()
 
     /**
      * The pages of [key] that are still to be enlarged, as the file would be built from [chosen] now; empty when
@@ -826,6 +829,10 @@ class ApplyEngine(
         return Built(result.output, warnings + listOfNotNull(if (result.unfit > 0) "hd-memory: ${result.unfit}" else null),
             result.layers.associate { it.id to it.completeDelta }, result.enhancedPages, result.waiting.size, result.changedTypes)
     }
+
+    /** Lays [mod] alone over [original] as an apply would and lets the result go; false when it changes nothing. */
+    internal fun tryBuild(session: GameSession, original: ByteArray, mod: LibraryMod): Boolean =
+        build(session, original, listOf(mod), enhance = false).output != null
 
     private fun isUnityFs(file: java.io.File): Boolean {
         val head = ByteArray(8)

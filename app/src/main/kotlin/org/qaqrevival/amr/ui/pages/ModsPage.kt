@@ -44,6 +44,7 @@ import org.qaqrevival.amr.ui.LocalStoryActions
 import org.qaqrevival.amr.ui.storyIds
 import org.qaqrevival.amr.library.ContentTypes
 import org.qaqrevival.amr.library.LibraryMod
+import org.qaqrevival.amr.library.ModQuery
 import org.qaqrevival.amr.ui.AmrButton
 import org.qaqrevival.amr.ui.AmrColors
 import org.qaqrevival.amr.ui.AmrDimens
@@ -83,6 +84,7 @@ import top.yukonga.miuix.kmp.icon.symbol.Close1
 import top.yukonga.miuix.kmp.icon.symbol.Delete
 import top.yukonga.miuix.kmp.icon.symbol.Ok
 import top.yukonga.miuix.kmp.icon.symbol.SelectAll
+import top.yukonga.miuix.kmp.icon.symbol.Share
 import top.yukonga.miuix.kmp.icon.symbol.Reset
 import top.yukonga.miuix.kmp.symbol.VariableSymbol
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -123,6 +125,7 @@ fun ModsPage() {
         mutableListOf<String>().toMutableStateList()
     }
     var confirmDelete by remember { mutableStateOf(false) }
+    var exporting by remember { mutableStateOf(false) }
 
     val statuses = remember(mods, applied, update) { mods.associate { it.id to statusOf(it, applied, update) } }
     val types = remember(mods) { ContentTypes.ALL.filter { t -> mods.any { t in it.info.tags } } }
@@ -192,16 +195,29 @@ fun ModsPage() {
         else VersionRow(mod, statuses[mod.id], click, named = named, selected = tick, onLongPress = hold)
     }
 
-    val search = PageSearch(stringResource(R.string.mods_search_hint)) { query ->
-        val q = query.trim().lowercase()
-        if (q.isEmpty()) return@PageSearch
-        val names = operators.filter { it.name.lowercase().contains(q) || it.en.lowercase().contains(q) }.mapTo(HashSet()) { it.id }
-        val found = mods.filter { mod ->
-            mod.info.name.lowercase().contains(q) || mod.info.author.lowercase().contains(q) ||
-                mod.info.characters.any { it in names || it.contains(q) } ||
-                mod.info.file.logical?.contains(q, ignoreCase = true) == true ||
-                amr.resources.storyIds(mod.info).any { amr.resources.titles[it]?.contains(q, ignoreCase = true) == true }
+    var found by remember { mutableStateOf<List<LibraryMod>?>(null) }
+    // What a version is known by besides its own words, worked out once for the library.
+    val known = remember(mods, operators) {
+        lazy {
+            val names = operators.associate { it.id to listOf(it.name, it.en) }
+            mods.associate { mod ->
+                mod.id to (mod.info.characters.flatMap { names[it].orEmpty() + it } + amr.resources.storyIds(mod.info).mapNotNull { amr.resources.titles[it] })
+            }
         }
+    }
+    val prepare: suspend (String) -> Unit = remember(mods, known) {
+        { query ->
+            val asked = ModQuery.of(query)
+            if (asked.isEmpty) found = null else {
+                kotlinx.coroutines.delay(100)
+                found = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { mods.filter { asked.matches(it.info, known.value[it.id].orEmpty()) } }
+            }
+        }
+    }
+    val search = PageSearch(stringResource(R.string.mods_search_hint), prepare) { query ->
+        val found = found
+        if (query.isBlank()) item("fields") { org.qaqrevival.amr.ui.Footnote(stringResource(R.string.mods_search_fields)) }
+        if (query.isBlank() || found == null) return@PageSearch
         if (found.isEmpty()) item("empty") { EmptyState(title = stringResource(R.string.mods_empty_filtered), icon = MiuixIcons.Symbol.Backup) }
         items(found, key = { it.id }) { Entry(it, named = true) }
     }
@@ -260,6 +276,9 @@ fun ModsPage() {
                             actions.choose(emptyList(), chosen)
                             stopSelecting()
                         }
+                        ToolbarAction(MiuixIcons.Symbol.Share, stringResource(R.string.export_share), enabled = chosen.isNotEmpty()) {
+                            exporting = true
+                        }
                         ToolbarAction(MiuixIcons.Symbol.Delete, stringResource(R.string.action_delete), enabled = chosen.isNotEmpty(), tint = AmrColors.Danger) {
                             confirmDelete = true
                         }
@@ -314,6 +333,7 @@ fun ModsPage() {
             }
         }
     }
+    ExportSheet(exporting, chosen, onDismiss = { exporting = false }) { stopSelecting() }
     ConfirmDialog(
         show = confirmDelete,
         title = pluralStringResource(R.plurals.mods_delete_title, chosen.size, chosen.size),
@@ -326,6 +346,21 @@ fun ModsPage() {
             stopSelecting()
         },
     )
+}
+
+/** Where an archive of [ids] goes. */
+@Composable
+private fun ExportSheet(show: Boolean, ids: List<String>, onDismiss: () -> Unit, onDone: () -> Unit) {
+    val amr = LocalAmr.current
+    fun export(share: Boolean) {
+        amr.tools.export(ids, share)
+        onDismiss()
+        onDone()
+    }
+    org.qaqrevival.amr.ui.AmrSheet(show, pluralStringResource(R.plurals.mods_selected, ids.size, ids.size), onDismiss) {
+        top.yukonga.miuix.kmp.preference.ArrowPreference(title = stringResource(R.string.export_share), summary = stringResource(R.string.export_share_summary), onClick = { export(true) })
+        top.yukonga.miuix.kmp.preference.ArrowPreference(title = stringResource(R.string.export_save), summary = stringResource(R.string.export_save_summary), onClick = { export(false) })
+    }
 }
 
 /** Heads the versions of one import: what it was called, when it came, how many of its versions are listed and in use. */
@@ -361,7 +396,7 @@ private fun ImportHeader(batch: ImportBatch, collapsed: Boolean, onToggle: () ->
 private fun ToolbarAction(icon: VariableSymbol, label: String, enabled: Boolean = true, tint: Color = MiuixTheme.colorScheme.onSurface, onClick: () -> Unit) {
     val color = if (enabled) tint else MiuixTheme.colorScheme.disabledOnSurface
     Column(
-        Modifier.clip(RoundedCornerShape(18.dp)).clickable(enabled = enabled, onClick = onClick).widthIn(min = 68.dp).padding(horizontal = 8.dp, vertical = 6.dp),
+        Modifier.clip(RoundedCornerShape(18.dp)).clickable(enabled = enabled, onClick = onClick).widthIn(min = 60.dp).padding(horizontal = 6.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Icon(symbol(icon), contentDescription = null, modifier = Modifier.size(24.dp), tint = color)

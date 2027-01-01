@@ -53,6 +53,7 @@ import org.qaqrevival.amr.privileged.ShizukuStatus
 import org.qaqrevival.amr.privileged.porterStatus
 import org.qaqrevival.amr.ui.AmrController
 import org.qaqrevival.amr.ui.AppInfo
+import org.qaqrevival.amr.ui.LibraryTools
 import org.qaqrevival.amr.work.AppVisibility
 import org.qaqrevival.amr.work.HeldImport
 import org.qaqrevival.amr.work.ImportRequest
@@ -76,7 +77,7 @@ import java.io.IOException
 /** The screens' view of [AppGraph]. */
 class GraphController(private val graph: AppGraph) : AmrController {
     /** What only an activity can do; set while one exists. */
-    interface Host {
+    interface Host : GraphTools.Host {
         fun pickImport(folder: Boolean)
         fun pickViewerFiles()
         fun pickPreviewImages()
@@ -85,6 +86,10 @@ class GraphController(private val graph: AppGraph) : AmrController {
     }
 
     @Volatile var host: Host? = null
+        set(value) {
+            field = value
+            graph.tools.host = value
+        }
 
     private val app get() = graph.app
     private val scope get() = graph.scope
@@ -446,6 +451,8 @@ class GraphController(private val graph: AppGraph) : AmrController {
     }
 
     init {
+        graph.tools.offer = ::offerImport
+        graph.tools.offered = { importRequest.value != null }
         // Start as soon as the game and character list are available, before scrolling.
         scope.launch {
             combine(graph.games.sessions, operators) { session, _ -> session }.collect { session ->
@@ -582,7 +589,9 @@ class GraphController(private val graph: AppGraph) : AmrController {
     fun offerImport(sources: List<ImportSource>) {
         if (sources.isEmpty()) return
         scope.launch {
-            val named = withContext(Dispatchers.IO) { graph.importer.joined(sources.map(graph.importer::named)) }
+            // An archive AMR wrote brings its names along.
+            val named = withContext(Dispatchers.IO) { graph.importer.joined(graph.tools.takePacks(sources).map(graph.importer::named)) }
+            if (named.isEmpty()) return@launch
             pendingImport = named
             _importRequest.value = ImportRequest(named.map { it.name }, named.map(ModImporter::defaultTitle))
         }
@@ -618,6 +627,8 @@ class GraphController(private val graph: AppGraph) : AmrController {
     override fun answerPasswords(answers: Map<Int, String>) = graph.operations.answerPasswords(answers)
 
     override fun choose(use: Collection<String>, drop: Collection<String>) = graph.operations.choose(use, drop)
+
+    override val tools: LibraryTools get() = graph.tools
 
     private var imagePick: CompletableDeferred<List<String>>? = null
 
@@ -696,7 +707,7 @@ class GraphController(private val graph: AppGraph) : AmrController {
         }
     }
 
-    override fun setStopGame(value: Boolean) { scope.launch { graph.settings.setStopGame(value) } }
+    override fun setWhileRunning(value: WhileRunning) { scope.launch { graph.settings.setWhileRunning(value) } }
     override fun setBackgroundCheck(value: Boolean) { scope.launch { graph.settings.setBackgroundCheck(value) } }
     override fun setCheckInterval(hours: Int) { scope.launch { graph.settings.setCheckInterval(hours) } }
     override fun setAutoRepair(value: Boolean) { scope.launch { graph.settings.setAutoRepair(value) } }
@@ -713,19 +724,11 @@ class GraphController(private val graph: AppGraph) : AmrController {
         _language.value = language
     }
 
-    override suspend fun backupSize(): Long = withContext(Dispatchers.IO) {
-        graph.backups.totalSize(graph.games.selectedServer())
-    }
-
     override suspend fun clearBackups(): Long = withContext(Dispatchers.IO) {
-        val server = graph.games.selectedServer()
-        val referenced = graph.engine.appliedState(server).bundles.values.map { it.originalMd5 }.toSet()
-        val freed = graph.backups.prune(server, referenced, 0)
+        val freed = graph.operations.clearBackups()
         graph.log.info(app.getString(R.string.log_backups_cleared, formatBytes(freed)))
         freed
     }
-
-    override suspend fun libraryBackupSize(): Long = withContext(Dispatchers.IO) { graph.upgrade.size() }
 
     override fun restoreLibrary() = graph.operations.restoreLibrary()
 

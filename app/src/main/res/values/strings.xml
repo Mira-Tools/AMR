@@ -236,7 +236,6 @@
     <string name="password_label">Password</string>
     <string name="settings_game">Game</string>
     <string name="settings_server">Server</string>
-    <string name="settings_stop_game">Close the game before replacing files</string>
     <string name="settings_restore_all_summary">Put the game\'s own files back everywhere</string>
     <string name="settings_updates">Updates and repair</string>
     <string name="settings_background_check">Check for game updates in the background</string>
@@ -260,8 +259,7 @@
     <string name="settings_catalog">Sync game resource index</string>
     <string name="settings_catalog_summary">Device · %1$d operators · %2$d stories · %3$s</string>
     <string name="settings_catalog_fallback">Fallback · %1$d operators · %2$d stories · %3$s</string>
-    <string name="settings_backups">Original file backups</string>
-    <string name="settings_backups_summary">Clear backups of old game versions</string>
+    <string name="settings_backups">Clear old originals</string>
     <string name="library_backup">Old mod library</string>
     <string name="library_backup_summary">The original files from before mods were split into parts</string>
     <string name="library_backup_message">Takes %1$s. Restore it to go back to an older AMR, or delete it to free the space; the old library cannot be restored after that.</string>
@@ -292,8 +290,8 @@
     <string name="update_success">AMR updated to %1$s</string>
     <string name="updates_title">Recent updates</string>
     <string name="settings_app_up_to_date">Up to date (%1$s)</string>
-    <string name="backups_clear_title">Clear old backups?</string>
-    <string name="backups_clear_message">Keeps the originals in use and deletes backups from older game versions.</string>
+    <string name="backups_clear_title">Clear old originals?</string>
+    <string name="backups_clear_message">Keeps the originals in use and deletes those of older game versions.</string>
     <string name="restore_all_title">Restore all game files?</string>
     <string name="restore_all_message">Every part goes back to the game\'s own. The mods stay in the library.</string>
     <string name="applied_title">Replaced files</string>
@@ -344,7 +342,7 @@
     <string name="log_catalog_updated">Game resources synced for %1$d operators</string>
     <string name="log_catalog_failed">Could not sync game resources</string>
     <string name="log_app_update_failed">Checking for updates failed: %1$s</string>
-    <string name="log_backups_cleared">Cleared %1$s of backups</string>
+    <string name="log_backups_cleared">Cleared %1$s of old originals</string>
     <string name="log_library_backup_deleted">Deleted the old mod library, %1$s</string>
     <string name="about_title">About</string>
     <string name="about_version">Version</string>
@@ -396,7 +394,6 @@
     <string name="home_stat_total">Versions</string>
     <string name="op_scan">Scan</string>
     <string name="op_launch">Launch game</string>
-    <string name="result_failed">Failed</string>
     <string name="error_game_running">The game is running; close it first</string>
     <string name="error_not_installed">Arknights (%1$s) is not installed</string>
     <string name="error_no_resource_list">The game resource list was not found; open the game and download its resources first</string>
@@ -782,9 +779,9 @@
     <string name="resource_kind_icons">Icons and emblems</string>
     <string name="viewer_particle_texture">Original effect textures. Particle animation is unavailable.</string>
     <string name="warning_pc_textures">%1$s is a Windows bundle. Only compatible textures are transferred. Android keeps its own materials, skeletons and atlases.</string>
-    <string name="quality_on">Enhance in-game textures</string>
-    <string name="quality_off">Remove in-game enhancement</string>
-    <string name="quality_unavailable">No compatible low-resolution textures could be enhanced in this bundle.</string>
+    <string name="quality_on">Turn HD on</string>
+    <string name="quality_off">Turn HD off</string>
+    <string name="quality_unavailable">Nothing in this bundle can be enlarged.</string>
     <string name="compare_textures">Compare textures</string>
     <string name="compare_choose">Choose a reference for %1$s</string>
     <string name="compare_busy">Waiting for the current task to finish</string>

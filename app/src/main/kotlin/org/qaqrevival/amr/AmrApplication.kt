@@ -38,14 +38,20 @@ class AmrApplication : Application(), SingletonImageLoader.Factory, Configuratio
             graph.settings.retentionDays.distinctUntilChanged().collect { graph.log.setRetention(it) }
         }
         graph.scope.launch(Dispatchers.IO) {
+            // The catalogue and the library's records do not need each other to be read.
+            graph.library.prepare(graph.scope)
             graph.catalog.load(publishFallback = false)
             graph.deviceCatalog.prepare()
             graph.library.load(ready = !graph.upgrade.needed)
+            launch { graph.book.load(graph.library.mods.value) }
             launch { graph.deviceCatalog.observe() }
             graph.importer.cleanupStale()
             launch(Dispatchers.IO) { graph.upgrade.cleanUp() }
             graph.operations.upgradeLibrary()
             graph.operations.redrawPreviews()
+            // After the first screens: it lists every folder of the library.
+            kotlinx.coroutines.delay(8000)
+            graph.library.verify().takeIf { it > 0 }?.let { graph.log.warn("Library folders changed: $it", "MOD") }
         }
         // Let the activity's first traversal finish before starting the scheduler.
         // An idle handler also runs when a worker starts the process without an activity.

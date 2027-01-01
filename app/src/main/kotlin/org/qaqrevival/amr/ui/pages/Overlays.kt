@@ -76,6 +76,7 @@ import org.qaqrevival.amr.ui.rememberLast
 import org.qaqrevival.amr.ui.symbol
 import org.qaqrevival.amr.work.ImportRequest
 import org.qaqrevival.amr.work.OperationProgress
+import org.qaqrevival.amr.work.GateState
 import org.qaqrevival.amr.work.OperationResult
 import org.qaqrevival.amr.work.PasswordRequest
 import top.yukonga.miuix.kmp.basic.Checkbox
@@ -127,8 +128,9 @@ fun GlobalOverlays(bottomBar: Dp?) {
     val snackbars = remember { SnackbarHostState() }
     val joiner = stringResource(R.string.item_detail, "", "")
     val detailsLabel = stringResource(R.string.action_details)
+    val undoLabel = stringResource(R.string.history_undo)
 
-    LaunchedEffect(amr, joiner, detailsLabel) {
+    LaunchedEffect(amr, joiner, detailsLabel, undoLabel) {
         amr.results.collect { result ->
             if (!result.success) {
                 failure = result
@@ -137,10 +139,12 @@ fun GlobalOverlays(bottomBar: Dp?) {
                     val detailed = result.details.isNotEmpty()
                     val answer = snackbars.showSnackbar(
                         message = result.title + joiner + result.message,
-                        actionLabel = detailsLabel.takeIf { detailed },
-                        duration = if (detailed) SnackbarDuration.Long else SnackbarDuration.Short,
+                        actionLabel = if (detailed) detailsLabel else undoLabel.takeIf { result.undo != null },
+                        duration = if (detailed || result.undo != null) SnackbarDuration.Long else SnackbarDuration.Short,
                     )
-                    if (answer == SnackbarResult.ActionPerformed) failure = result
+                    if (answer == SnackbarResult.ActionPerformed) {
+                        if (detailed) failure = result else result.undo?.let(amr.tools::undo)
+                    }
                 }
             }
         }
@@ -334,6 +338,16 @@ fun GlobalOverlays(bottomBar: Dp?) {
         onMain = { amr.delete(absent.map { it.id }) },
     )
 
+    val gate by amr.tools.gate.collectAsState()
+    AmrDialog(
+        show = gate == GateState.ASKING,
+        title = stringResource(R.string.running_title),
+        summary = stringResource(R.string.running_summary),
+        onDismissRequest = { amr.tools.answerGate(false) },
+        dismiss = stringResource(R.string.running_later),
+        confirm = stringResource(R.string.running_now),
+        onConfirm = { amr.tools.answerGate(true) },
+    )
     ImportSheet(
         show = chrome.importChooser,
         onDismiss = { chrome.importChooser = false },

@@ -59,7 +59,9 @@ class SettingsRepository(private val context: Context, scope: CoroutineScope, pr
         val autoRepair = booleanPreferencesKey("auto_repair")
         val backgroundCheck = booleanPreferencesKey("background_check")
         val interval = intPreferencesKey("check_interval_hours")
+        /** Before there was a choice: whether the game was closed for a change. */
         val stopGame = booleanPreferencesKey("stop_game_before_apply")
+        val whileRunning = stringPreferencesKey("while_running")
         val theme = stringPreferencesKey("theme_mode")
         val glass = booleanPreferencesKey("glass_effects")
         val online = booleanPreferencesKey("online_images")
@@ -102,7 +104,11 @@ class SettingsRepository(private val context: Context, scope: CoroutineScope, pr
             autoRepair = p[Keys.autoRepair] ?: true,
             backgroundCheck = p[Keys.backgroundCheck] ?: true,
             checkIntervalHours = p[Keys.interval] ?: 6,
-            stopGameBeforeApply = p[Keys.stopGame] ?: true,
+            whileRunning = WhileRunning.entries.firstOrNull { it.name == p[Keys.whileRunning] } ?: when (p[Keys.stopGame]) {
+                true -> WhileRunning.CLOSE
+                false -> WhileRunning.WAIT
+                null -> WhileRunning.ASK
+            },
             themeMode = p[Keys.theme]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: ThemeMode.SYSTEM,
             glassEffects = p[Keys.glass] ?: true,
             onlineImages = p[Keys.online] ?: true,
@@ -158,7 +164,7 @@ class SettingsRepository(private val context: Context, scope: CoroutineScope, pr
     suspend fun setAutoRepair(value: Boolean) = change { it[Keys.autoRepair] = value }
     suspend fun setBackgroundCheck(value: Boolean) = change { it[Keys.backgroundCheck] = value }
     suspend fun setCheckInterval(hours: Int) = change { it[Keys.interval] = hours }
-    suspend fun setStopGame(value: Boolean) = change { it[Keys.stopGame] = value }
+    suspend fun setWhileRunning(value: WhileRunning) = change { it[Keys.whileRunning] = value.name }
     suspend fun setTheme(mode: ThemeMode) = change { it[Keys.theme] = mode.name }
     suspend fun setHdMode(mode: HdMode) = change { it[Keys.hdMode] = mode.name }
     suspend fun setHdCache(gigabytes: Int) = change { it[Keys.hdCache] = gigabytes }

@@ -88,6 +88,12 @@ data class ModInfo(
     /** Renderer revision of generated [previews]; affected old thumbnails are redrawn after fixes. */
     val previewVersion: Int = 0,
     val archiveKeys: List<ArchiveKey> = emptyList(),
+    /** The user's own tags; [tags] is what kind of content it is. */
+    val labels: List<String> = emptyList(),
+    /** Listed before the other versions of its part. */
+    val pinned: Boolean = false,
+    /** The page it was downloaded from. */
+    val link: String = "",
 ) {
     /** The file is known to change no object of the game's: the game's own, carried along in a pack. */
     val changesNothing: Boolean get() = file.delta?.isEmpty() == true

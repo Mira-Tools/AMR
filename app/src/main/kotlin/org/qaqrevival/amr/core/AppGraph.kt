@@ -70,7 +70,10 @@ class AppGraph(val app: Application) {
     val partThumbnails by lazy { org.qaqrevival.amr.library.PartThumbnails(File(app.cacheDir, "part-thumbnails"), media, scope) }
     val games = GameRepository(app, settings, access)
     val deviceCatalog = DeviceCatalog(File(app.filesDir, "catalog"), games, catalog, library, log)
+    val book = org.qaqrevival.amr.library.ChoiceBook(File(app.filesDir, "state"))
+    val rotations = org.qaqrevival.amr.library.Rotations(library, book)
     val operations = OperationRunner(app, this, scope)
+    val tools = GraphTools(this) { storage }
     val appUpdates = AppUpdates()
     val selfUpdate = SelfUpdate(app, appUpdates)
 }

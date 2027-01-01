@@ -235,7 +235,6 @@
     <string name="password_label">解压密码</string>
     <string name="settings_game">游戏</string>
     <string name="settings_server">服务器</string>
-    <string name="settings_stop_game">替换前自动结束游戏</string>
     <string name="settings_restore_all_summary">所有部位都换回游戏原版</string>
     <string name="settings_updates">更新与自动恢复</string>
     <string name="settings_background_check">后台检查游戏更新</string>
@@ -259,8 +258,7 @@
     <string name="settings_catalog">同步游戏资源索引</string>
     <string name="settings_catalog_summary">本机 · %1$d 名干员 · %2$d 组剧情 · %3$s</string>
     <string name="settings_catalog_fallback">备用 · %1$d 名干员 · %2$d 组剧情 · %3$s</string>
-    <string name="settings_backups">原始文件备份</string>
-    <string name="settings_backups_summary">清理旧版本游戏的备份</string>
+    <string name="settings_backups">清理旧的原版备份</string>
     <string name="library_backup">旧 MOD 库备份</string>
     <string name="library_backup_summary">按部位整理前的原始文件</string>
     <string name="library_backup_message">占用 %1$s。恢复旧库后可以换回旧版 AMR；删除备份会释放空间，之后无法再恢复旧库。</string>
@@ -291,8 +289,8 @@
     <string name="update_success">AMR 已更新至 %1$s</string>
     <string name="updates_title">近期更新</string>
     <string name="settings_app_up_to_date">已是最新（%1$s）</string>
-    <string name="backups_clear_title">清理旧备份？</string>
-    <string name="backups_clear_message">只保留正在使用的原始文件，删除旧版本游戏的备份。</string>
+    <string name="backups_clear_title">清理旧的原版备份？</string>
+    <string name="backups_clear_message">保留正在使用的，删除旧版本游戏的。</string>
     <string name="restore_all_title">还原全部游戏文件？</string>
     <string name="restore_all_message">所有部位都会换回游戏原版。MOD 仍保留在库中。</string>
     <string name="applied_title">已替换的文件</string>
@@ -343,7 +341,7 @@
     <string name="log_catalog_updated">游戏资源索引已同步，共 %1$d 名干员</string>
     <string name="log_catalog_failed">同步游戏资源索引失败</string>
     <string name="log_app_update_failed">检查更新失败：%1$s</string>
-    <string name="log_backups_cleared">清理备份 %1$s</string>
+    <string name="log_backups_cleared">清理旧的原版备份 %1$s</string>
     <string name="log_library_backup_deleted">删除旧 MOD 库备份 %1$s</string>
     <string name="about_title">关于</string>
     <string name="about_version">版本</string>
@@ -395,7 +393,6 @@
     <string name="home_stat_total">版本总数</string>
     <string name="op_scan">扫描</string>
     <string name="op_launch">启动游戏</string>
-    <string name="result_failed">失败</string>
     <string name="error_game_running">游戏正在运行，请先退出游戏</string>
     <string name="error_not_installed">没有安装%1$s的明日方舟</string>
     <string name="error_no_resource_list">找不到游戏资源清单，请先进入游戏下载资源</string>
@@ -756,9 +753,9 @@
     <string name="resource_kind_icons">图标与标识</string>
     <string name="viewer_particle_texture">原版粒子特效贴图，暂不模拟粒子动画。</string>
     <string name="warning_pc_textures">%1$s 是 Windows 资源包。仅移植匹配的贴图，保留 Android 材质、骨骼和图集。</string>
-    <string name="quality_on">增强游戏内贴图</string>
-    <string name="quality_off">撤销游戏内增强</string>
-    <string name="quality_unavailable">此资源包没有可安全增强的低分辨率贴图。</string>
+    <string name="quality_on">开启高清</string>
+    <string name="quality_off">关闭高清</string>
+    <string name="quality_unavailable">这个资源包里没有可以放大的贴图。</string>
     <string name="compare_textures">对比贴图</string>
     <string name="compare_choose">选择与「%1$s」对比的版本</string>
     <string name="compare_busy">等待当前任务完成</string>

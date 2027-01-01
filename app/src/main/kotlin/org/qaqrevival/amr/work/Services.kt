@@ -25,6 +25,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.launch
@@ -46,18 +47,27 @@ class OperationService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         lastStart = startId
         val runner = AmrApplication.graph.operations
-        val first = runner.progress.value ?: OperationProgress(getString(org.qaqrevival.amr.R.string.progress_preparing))
-        ServiceCompat.startForeground(
-            this, Notifications.ID_PROGRESS, Notifications.progress(this, first),
-            if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0,
-        )
+        fun waiting() = OperationProgress(getString(org.qaqrevival.amr.R.string.running_waiting), getString(org.qaqrevival.amr.R.string.running_waiting_hint))
+            .takeIf { runner.gate.state.value == GateState.WAITING }
+        val first = runner.progress.value ?: waiting() ?: OperationProgress(getString(org.qaqrevival.amr.R.string.progress_preparing))
+        try {
+            ServiceCompat.startForeground(
+                this, Notifications.ID_PROGRESS, Notifications.progress(this, first),
+                if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0,
+            )
+        } catch (e: IllegalStateException) {
+            // Out of sight, or the day's time for it is used up. The work itself goes on without.
+            AmrApplication.graph.log.warn("Foreground service · ${e.message}", "Operation")
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         if (watcher == null) {
             watcher = scope.launch {
                 @OptIn(kotlinx.coroutines.FlowPreview::class)
-                runner.progress.sample(400).collectLatest { progress ->
+                combine(runner.progress, runner.gate.state) { progress, _ -> progress ?: waiting() }.sample(400).collectLatest { progress ->
                     if (progress == null) {
                         // A new operation may have started since the sample was taken.
-                        if (runner.progress.value == null && stopSelfResult(lastStart)) {
+                        if (runner.progress.value == null && waiting() == null && stopSelfResult(lastStart)) {
                             ServiceCompat.stopForeground(this@OperationService, ServiceCompat.STOP_FOREGROUND_REMOVE)
                         }
                     } else {
@@ -112,6 +122,7 @@ class UpdateCheckWorker(context: Context, params: WorkerParameters) : CoroutineW
         val repairOnly = inputData.getBoolean(KEY_REPAIR, false)
         val session = runCatching { graph.games.session(askPermission = false) }.getOrNull() ?: return Result.success()
         runCatching { graph.deviceCatalog.sync(session) }.onFailure { graph.log.warn("Catalog: ${it.message}") }
+        runCatching { graph.operations.rotateDue() }.onFailure { graph.log.warn("Rotation: ${it.message}") }
         val report = runCatching { graph.operations.checkWhenIdle(session) }.getOrNull() ?: return Result.success()
         if (!report.needsRepair && !repairOnly) return Result.success()
         if (!repairOnly && !graph.settings.current.autoRepair) {
@@ -123,13 +134,16 @@ class UpdateCheckWorker(context: Context, params: WorkerParameters) : CoroutineW
             Notifications.gameUpdated(applicationContext, report.newVersion, report.affectedMods.size)
             return Result.success()
         }
-        setForeground(foreground(OperationProgress(applicationContext.getString(org.qaqrevival.amr.R.string.op_repair))))
+        // Not allowed from the background on most phones. A repair fits in the minutes work gets there.
+        runCatching { setForeground(foreground(OperationProgress(applicationContext.getString(org.qaqrevival.amr.R.string.op_repair)))) }
         val result = runCatching {
-            graph.operations.repairExclusive { progress -> setForegroundAsync(foreground(progress)) }
+            graph.operations.repairExclusive(asked = repairOnly) { progress -> setForegroundAsync(foreground(progress)) }
         }
         result.onSuccess {
             Notifications.result(applicationContext, applicationContext.getString(org.qaqrevival.amr.R.string.notify_repaired), applicationContext.resources.getQuantityString(org.qaqrevival.amr.R.plurals.notify_repaired_detail, it.written.size, report.newVersion, it.written.size))
         }.onFailure {
+            // Its time was over. What is done is on record, and the next check goes on from there.
+            if (it is kotlinx.coroutines.CancellationException) throw it
             Notifications.result(applicationContext, applicationContext.getString(org.qaqrevival.amr.R.string.notify_repair_failed), org.qaqrevival.amr.core.ContextTexts(applicationContext).reason(it))
         }
         return Result.success()

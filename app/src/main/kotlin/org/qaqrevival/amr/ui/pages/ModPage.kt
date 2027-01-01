@@ -88,6 +88,7 @@ import org.qaqrevival.amr.ui.storyTitle
 import org.qaqrevival.amr.ui.warningText
 import org.qaqrevival.amr.ui.windowSize
 import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.DropdownItem
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Backup
@@ -131,6 +132,11 @@ fun ModPage(id: String) {
             subtitle = listOf(modSubject(info), modKind(info)).filter { it.isNotEmpty() && it != info.name }.joinToString(" · "),
             onBack = { navigator.pop() },
             maxWidth = if (hasPanes()) Wide.Grid else Wide.Column,
+            menu = listOf(
+                DropdownItem(text = stringResource(if (info.pinned) R.string.mod_unpin else R.string.mod_pin), onClick = { amr.tools.pin(id, !info.pinned) }),
+                DropdownItem(text = stringResource(R.string.export_share), enabled = busy == null, onClick = { amr.tools.export(listOf(id), share = true) }),
+                DropdownItem(text = stringResource(R.string.export_save), enabled = busy == null, onClick = { amr.tools.export(listOf(id), share = false) }),
+            ),
             actions = {
                 TopBarButton(MiuixIcons.Symbol.Edit, stringResource(R.string.action_edit)) { editing = true }
                 TopBarButton(MiuixIcons.Symbol.Delete, stringResource(R.string.action_delete), tint = AmrColors.Danger) { delete = true }
@@ -162,6 +168,7 @@ fun ModPage(id: String) {
                     // Where it goes: the page of each part compares it with the other versions.
                     item("parts") { VersionParts(mod) }
                 }
+                if (info.note.isNotBlank() || info.labels.isNotEmpty() || info.link.isNotEmpty()) item("notes") { VersionNotes(info) }
                 if (info.warnings.isNotEmpty()) {
                     item("warnings") {
                         Section(stringResource(R.string.tag_attention)) {
@@ -253,6 +260,21 @@ fun ModPage(id: String) {
     }
     EditSheet(editing, info) { editing = false }
     DeleteModDialog(delete, mod, onDismiss = { delete = false }, onDeleted = { navigator.pop() })
+}
+
+/** What the user wrote down about it, and the page it came from. */
+@Composable
+private fun VersionNotes(info: org.qaqrevival.amr.library.ModInfo) {
+    val amr = LocalAmr.current
+    Section(stringResource(R.string.mod_note)) {
+        if (info.note.isNotBlank()) Text(info.note.trim(), style = MiuixTheme.textStyles.body2,
+            modifier = Modifier.fillMaxWidth().copyOnHold(info.note).padding(horizontal = 16.dp, vertical = 14.dp))
+        if (info.labels.isNotEmpty()) FlowRow(
+            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = if (info.note.isBlank()) 14.dp else 0.dp, bottom = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) { info.labels.forEach { Tag(it, color = MiuixTheme.colorScheme.primary) } }
+        if (info.link.isNotEmpty()) ArrowPreference(title = stringResource(R.string.link_open), summary = info.link, onClick = { amr.openUrl(info.link) })
+    }
 }
 
 /** Short lists are fully visible. Longer ones expand inline without leaving this mod. */

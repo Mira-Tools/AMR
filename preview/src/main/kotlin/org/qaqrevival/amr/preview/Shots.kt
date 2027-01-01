@@ -263,6 +263,20 @@ object Shots {
         )
     }
 
+    /** Nothing is fetched: the pictures are the generated ones, and a name's first letter where there is none. */
+    private fun offline(c: FakeController) {
+        c.settings.value = c.settings.value.copy(onlineImages = false)
+    }
+
+    private fun noted(c: FakeController) {
+        offline(c)
+        c.mods.value = c.mods.value.map { mod ->
+            if (mod.id != "mod000") mod else mod.copy(info = mod.info.copy(
+                note = "和背景 MOD 一起用更好看", labels = listOf("夏日", "高清"), pinned = true, link = "https://example.org/mods/1024",
+            ))
+        }
+    }
+
     private val shots = listOf(
         Shot("preview-tab-follow", content = { tabsFollowSample.Content(it) }) {
             scroll(220)
@@ -297,6 +311,28 @@ object Shots {
             snap("comparison-wipe")
             tap(275,512)
         },
+        // The page under a before and after, before it is enlarged, while it is, and when that did not work.
+        Shot("comparison-hd", content = { controller ->
+            org.qaqrevival.amr.ui.AmrTheme(org.qaqrevival.amr.core.ThemeMode.LIGHT, glass = false) {
+                CompositionLocalProvider(org.qaqrevival.amr.ui.LocalAmr provides controller) {
+                    val frame = remember {
+                        val a = IntArray(256 * 256) { i -> if ((i % 256 / 32 + i / 256 / 32) % 2 == 0) 0xff2080dd.toInt() else 0xffe0e6ee.toInt() }
+                        val texture = org.qaqrevival.amr.unity.assets.TextureData(1, "sample", 4, 4, 48, ByteArray(16))
+                        val job = org.qaqrevival.amr.unity.hd.HdJob(texture, null, false, false, 8, 8)
+                        val image = controller.media.image(Pixels(256, 256, a))
+                        Frame(image, image, DifferenceMask.between(Surface(256, 256, a, false), Surface(256, 256, a, false)),
+                            null, "1024×1024", "1024×1024", false, false, waiting = job)
+                    }
+                    Column(Modifier.fillMaxWidth().height(760.dp).background(androidx.compose.ui.graphics.Color.White)) {
+                        for ((computing, failed) in listOf(null to false, 0.42f to false, null to true)) {
+                            val zoom = remember { ZoomState() }
+                            ComparisonView(frame, "A · 原图  1024×1024", "B · 高清后  1024×1024", zoom, Modifier.weight(1f).fillMaxWidth(), CompareMode.WIPE, {}, hd = true)
+                            org.qaqrevival.amr.ui.pages.ComparisonFoot(frame, CompareMode.WIPE, zoom, androidx.compose.ui.unit.IntSize.Zero, computing, failed) {}
+                        }
+                    }
+                }
+            }
+        }),
         Shot("preview-inner", content = { previewSwipe.Content(it) }) {
             swipe(345, 245, 42, 245)
             snap("preview-second")
@@ -656,6 +692,54 @@ object Shots {
         Shot("settings-scrolled", tab = MainTab.SETTINGS) { scroll(700) },
         Shot("settings-end", tab = MainTab.SETTINGS) { scroll(1500) },
         Shot("settings-dropdown", tab = MainTab.SETTINGS) { tap(350, 272) },
+        Shot("presets", routes = listOf(Route.Presets()), prepare = ::offline),
+        Shot("presets-empty", Scenario.EMPTY, routes = listOf(Route.Presets()), prepare = ::offline),
+        Shot("presets-menu", routes = listOf(Route.Presets()), prepare = ::offline) { hold(150, if (WIDTH > 600) 300 else 430) },
+        Shot("preset-save", routes = listOf(Route.Presets()), prepare = ::offline) {
+            tap(if (WIDTH > 600) WIDTH - 80 else 345, if (WIDTH > 600) 178 else 175)
+            snap("preset-save-all")
+            tap(WIDTH * 7 / 10, HEIGHT - 62)
+        },
+        Shot("preset", pick = { listOf(Route.Preset("p2")) }, prepare = ::offline),
+        Shot("preset-only", pick = { listOf(Route.Preset("p3")) }, prepare = ::offline),
+        Shot("rotations", routes = listOf(Route.Presets(rotation = true)), prepare = ::offline),
+        Shot("rotation-sheet", routes = listOf(Route.Presets(rotation = true)), prepare = ::offline) {
+            tap(150, 330)
+            snap("rotation-sheet-open")
+            tap(363, 642)
+            snap("rotation-time")
+        },
+        Shot("preset-add", routes = listOf(Route.Presets()), prepare = ::offline) { tap(376, 26) },
+        Shot("part-rotation", pick = { c -> listOf(org.qaqrevival.amr.library.partOf(c.tools.rotations.value.first().part)!!.let { Route.Part(it.logical, it.key) }) }, prepare = ::offline),
+        Shot("in-use", routes = listOf(Route.InUse), prepare = ::offline),
+        Shot("in-use-updated", Scenario.UPDATED, routes = listOf(Route.InUse), prepare = ::offline),
+        Shot("in-use-empty", Scenario.EMPTY, routes = listOf(Route.InUse), prepare = ::offline),
+        Shot("history", routes = listOf(Route.History), prepare = { c ->
+            offline(c)
+            c.tools.usePreset("p2")
+            c.choose(emptyList(), c.mods.value.filter { it.inUse }.take(2).map { it.id })
+            c.tools.rotateNow(c.tools.rotations.value.first().part)
+            c.tools.usePreset(org.qaqrevival.amr.library.Preset.ORIGINAL)
+        }) { settle(3000) },
+        Shot("history-empty", routes = listOf(Route.History), prepare = ::offline),
+        Shot("health-first", routes = listOf(Route.Health), prepare = ::offline),
+        Shot("health", routes = listOf(Route.Health), prepare = { offline(it); it.tools.sampleHealth() }),
+        Shot("health-running", routes = listOf(Route.Health), prepare = { offline(it); it.tools.healthProgress.value = OperationProgress("", "", 24, 71) }),
+        Shot("storage", routes = listOf(Route.Storage), prepare = ::offline),
+        Shot("storage-list", routes = listOf(Route.StorageList("UNUSED")), prepare = ::offline) { tap(200, 260) },
+        Shot("transfer", routes = listOf(Route.Transfer), prepare = ::offline) { snap("transfer-top"); scroll(500) },
+        Shot("transfer-offline", routes = listOf(Route.Transfer), prepare = { offline(it); it.tools.transferPhase = org.qaqrevival.amr.transfer.TransferPhase.NO_NETWORK }),
+        Shot("transfer-permission", routes = listOf(Route.Transfer), prepare = { offline(it); it.tools.transferPhase = org.qaqrevival.amr.transfer.TransferPhase.NEEDS_PERMISSION }),
+        Shot("running-ask", prepare = { offline(it); it.tools.gate.value = org.qaqrevival.amr.work.GateState.ASKING }),
+        Shot("running-wait", prepare = { offline(it); it.tools.gate.value = org.qaqrevival.amr.work.GateState.WAITING }),
+        Shot("undo-message", routes = listOf(Route.InUse), prepare = ::offline) { controller.choose(emptyList(), controller.mods.value.filter { it.inUse }.take(1).map { it.id }); settle(1300) },
+        Shot("mod-notes", routes = listOf(Route.Mod("mod000")), prepare = ::noted) { snap("mod-notes-top"); scroll(620) },
+        Shot("mod-menu", routes = listOf(Route.Mod("mod000")), prepare = ::noted) { tap(if (WIDTH > 600) WIDTH - 35 else 376, 26) },
+        Shot("mod-edit", routes = listOf(Route.Mod("mod000")), prepare = ::noted) { tap(if (WIDTH > 600) WIDTH - 140 else 281, 26) },
+        Shot("mods-pinned", tab = MainTab.MODS, prepare = ::noted),
+        Shot("mods-export", tab = MainTab.MODS, prepare = ::offline) { hold(180, 400); snap("mods-export-bar"); tap(276, HEIGHT - 45) },
+        Shot("home-tools", prepare = ::offline),
+        Shot("settings-tools", tab = MainTab.SETTINGS, prepare = ::offline) { scroll(520) },
         Shot("access", routes = listOf(Route.Access)),
         Shot("access-fresh", Scenario.FRESH, routes = listOf(Route.Access)),
         Shot("applied", routes = listOf(Route.Applied)),
@@ -680,9 +764,6 @@ object Shots {
         Shot("question-usable", prepare = { it.askUsable(6) }) { tap(325, 26) },
         Shot("settings-library-backup", tab = MainTab.SETTINGS) {
             scroll(700)
-            tap(180, 520)
-            snap("settings-library-backup-dialog")
-            tap(290, 836)
         },
         Shot("home-pending", prepare = { it.makeRedundant(6) }),
         Shot("question-redundant", prepare = { it.makeRedundant(6) }) { tap(325, 26) },
@@ -738,7 +819,7 @@ object Shots {
     )
 
     fun run(args: List<String>) {
-        val out = File(args.firstOrNull { !it.contains('=') && it !in setOf("dark", "en", "noglass", "sheets") } ?: "shots").absoluteFile
+        val out = File(args.firstOrNull { !it.contains('=') && it !in setOf("dark", "en", "hant", "offline", "noglass", "sheets") } ?: "shots").absoluteFile
         val dark = "dark" in args
         val english = "en" in args
         val glass = "noglass" !in args
@@ -755,7 +836,9 @@ object Shots {
                 if (only != null && shot.name !in only) continue
                 val scope = CoroutineScope(Dispatchers.Swing + SupervisorJob())
                 val controller = FakeController(scope, shot.scenario, data)
-                controller.setLanguage(if (english) AppLanguage.ENGLISH else AppLanguage.SIMPLIFIED_CHINESE)
+                controller.setLanguage(if (english) AppLanguage.ENGLISH else if ("hant" in args) AppLanguage.TRADITIONAL_CHINESE else AppLanguage.SIMPLIFIED_CHINESE)
+                // Without the portraits that come from the web.
+                if ("offline" in args) offline(controller)
                 controller.setTheme(if (dark) ThemeMode.DARK else ThemeMode.LIGHT)
                 controller.setGlass(glass)
                 shot.prepare(controller)
@@ -777,7 +860,7 @@ object Shots {
                         else AmrRoot(controller, startTab = shot.tab, startRoutes = shot.pick?.invoke(controller) ?: shot.routes)
                     }
                 }
-                val suffix = (if (dark) "-dark" else "") + (if (english) "-en" else "") + (if (glass) "" else "-noglass") + (if (size != null) "-$size" else "")
+                val suffix = (if (dark) "-dark" else "") + (if (english) "-en" else if ("hant" in args) "-hant" else "") + (if (glass) "" else "-noglass") + (if (size != null) "-$size" else "")
                 val stage = Stage(scene, controller, backInput) { name, frameTime ->
                     val file = File(out, "$name$suffix.png")
                     file.writeBytes(scene.render(frameTime).encodeToData(EncodedImageFormat.PNG)!!.bytes)

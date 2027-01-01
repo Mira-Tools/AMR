@@ -31,6 +31,20 @@ object AmrIcons {
         }.build()
     }
 
+    /** Two arrows chasing each other: what changes in turn. */
+    val Rotate: ImageVector by drawn("AmrRotate", "M16.5 3.5l3.5 3.5-3.5 3.5M20 7H8.5A4.5 4.5 0 0 0 4 11.5M7.5 20.5L4 17l3.5-3.5M4 17h11.5A4.5 4.5 0 0 0 20 12.5")
+    val Clock: ImageVector by drawn("AmrClock", "M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 0 0 0-17ZM12 7.5V12l3 2")
+    val Bookmark: ImageVector by drawn("AmrBookmark", "M8 3.500h8a2 2 0 0 1 2 2V20.500l-6-4.2-6 4.200V5.500a2 2 0 0 1 2-2Z")
+    /** One arrow out and one in: exchange with another device. */
+    val Transfer: ImageVector by drawn("AmrTransfer", "M8 19.500V4.500M4 8.500l4-4 4 4M16 4.500v15M12 15.500l4 4 4-4")
+
+    private fun drawn(name: String, path: String) = lazy(LazyThreadSafetyMode.NONE) {
+        ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f).addPath(
+            androidx.compose.ui.graphics.vector.PathParser().parsePathString(path).toNodes(),
+            stroke = SolidColor(Color.Black), strokeLineWidth = 1.8f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round,
+        ).build()
+    }
+
     private fun ImageVector.Builder.line(alpha: Float = 1f, width: Float = 1.8f, block: PathBuilder.() -> Unit) {
         path(
             stroke = SolidColor(Color.Black),

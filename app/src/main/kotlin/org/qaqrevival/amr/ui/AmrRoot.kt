@@ -56,6 +56,15 @@ import org.qaqrevival.amr.ui.pages.ScanFoldersPage
 import org.qaqrevival.amr.ui.pages.SettingsPage
 import org.qaqrevival.amr.ui.pages.StoryPage
 import org.qaqrevival.amr.ui.pages.SubjectPage
+import org.qaqrevival.amr.ui.pages.HealthPage
+import org.qaqrevival.amr.ui.pages.HistoryPage
+import org.qaqrevival.amr.ui.pages.InUsePage
+import org.qaqrevival.amr.ui.pages.PresetPage
+import org.qaqrevival.amr.ui.pages.PresetsPage
+import org.qaqrevival.amr.ui.pages.StorageKind
+import org.qaqrevival.amr.ui.pages.StorageListPage
+import org.qaqrevival.amr.ui.pages.StoragePage
+import org.qaqrevival.amr.ui.pages.TransferPage
 import org.qaqrevival.amr.ui.pages.ViewerPage
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.NavigationRail
@@ -175,6 +184,14 @@ fun AmrRoot(controller: AmrController, startTab: Int = MainTab.HOME, startRoutes
                         entry<Route.Access>(swipeDismiss = swipe) { AccessPage() }
                         entry<Route.ScanFolders>(swipeDismiss = swipe) { ScanFoldersPage() }
                         entry<Route.About>(swipeDismiss = swipe) { AboutPage() }
+                        entry<Route.InUse>(swipeDismiss = swipe) { InUsePage() }
+                        entry<Route.History>(swipeDismiss = swipe) { HistoryPage() }
+                        entry<Route.Presets>(swipeDismiss = swipe) { PresetsPage(it.rotation) }
+                        entry<Route.Preset>(swipeDismiss = swipe) { PresetPage(it.id) }
+                        entry<Route.Health>(swipeDismiss = swipe) { HealthPage() }
+                        entry<Route.Storage>(swipeDismiss = swipe) { StoragePage() }
+                        entry<Route.StorageList>(swipeDismiss = swipe) { StorageListPage(StorageKind.valueOf(it.kind)) }
+                        entry<Route.Transfer>(swipeDismiss = swipe) { TransferPage() }
                     }
                 }
                 stories.Dialog()

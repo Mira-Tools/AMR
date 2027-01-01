@@ -51,6 +51,7 @@ import org.qaqrevival.amr.ui.ActionTone
 import org.qaqrevival.amr.ui.AmrButton
 import org.qaqrevival.amr.ui.AmrColors
 import org.qaqrevival.amr.ui.AmrDimens
+import org.qaqrevival.amr.ui.AmrIcons
 import org.qaqrevival.amr.ui.CardLine
 import org.qaqrevival.amr.ui.ImportBatch
 import org.qaqrevival.amr.ui.InlineAction
@@ -82,7 +83,6 @@ import top.yukonga.miuix.kmp.icon.symbol.Backup
 import top.yukonga.miuix.kmp.icon.symbol.ChevronForward
 import top.yukonga.miuix.kmp.icon.symbol.Import
 import top.yukonga.miuix.kmp.icon.symbol.Lock
-import top.yukonga.miuix.kmp.icon.symbol.Notes
 import top.yukonga.miuix.kmp.icon.symbol.Notifications
 import top.yukonga.miuix.kmp.icon.symbol.Play
 import top.yukonga.miuix.kmp.icon.symbol.Refresh
@@ -151,19 +151,20 @@ fun HomePage() {
                 busy = busy,
                 onLaunch = { amr.launchGame() },
                 onRepair = { amr.repair() },
-                onEnabled = { chrome.select(MainTab.MODS) },
+                onEnabled = { navigator.push(Route.InUse) },
+                onAll = { chrome.select(MainTab.MODS) },
                 onReplaced = { navigator.push(Route.Applied) },
                 onAccess = { navigator.push(Route.Access) },
                 modifier = size,
             )
         }
         val shortcuts: List<@Composable RowScope.() -> Unit> = listOf(
-            { Shortcut(MiuixIcons.Symbol.Import, stringResource(R.string.action_import)) { chrome.importChooser = true } },
-            { Shortcut(MiuixIcons.Symbol.Search, stringResource(R.string.home_scan), enabled = !busy) { amr.scanDownloads() } },
-            { Shortcut(MiuixIcons.Symbol.Waiting, stringResource(R.string.imports_title)) { navigator.push(Route.Imports) } },
-            { Shortcut(MiuixIcons.Symbol.Notes, stringResource(R.string.logs_title)) { navigator.push(Route.Logs) } },
+            { Shortcut(symbol(MiuixIcons.Symbol.Import), stringResource(R.string.action_import)) { chrome.importChooser = true } },
+            { Shortcut(symbol(MiuixIcons.Symbol.Search), stringResource(R.string.home_scan), enabled = !busy) { amr.scanDownloads() } },
+            { Shortcut(AmrIcons.Bookmark, stringResource(R.string.preset_title)) { navigator.push(Route.Presets()) } },
+            { Shortcut(AmrIcons.Transfer, stringResource(R.string.transfer_short)) { navigator.push(Route.Transfer) } },
         )
-        val notices = homeNotices(stopped, access, update.takeIf { !busy }, release, notifications, busy)
+        val notices = waitingNotice() + homeNotices(stopped, access, update.takeIf { !busy }, release, notifications, busy)
         // What a phone has one under another stands side by side where there is the width for it.
         val wide = pageWidth() >= TWO_COLUMNS
         LazyColumn(modifier = modifier, contentPadding = padding, verticalArrangement = Arrangement.spacedBy(AmrDimens.Gap)) {
@@ -230,6 +231,25 @@ fun HomePage() {
 private val TWO_COLUMNS = 680.dp
 
 private class HomeNotice(val key: String, val content: @Composable () -> Unit)
+
+/** Changes that wait for the game to be closed. */
+@Composable
+private fun waitingNotice(): List<HomeNotice> {
+    val amr = LocalAmr.current
+    val gate by amr.tools.gate.collectAsState()
+    if (gate != org.qaqrevival.amr.work.GateState.WAITING) return emptyList()
+    return listOf(HomeNotice("waiting") {
+        Notice(
+            icon = MiuixIcons.Symbol.Waiting,
+            tint = MiuixTheme.colorScheme.primary,
+            title = stringResource(R.string.running_waiting),
+            text = stringResource(R.string.running_waiting_hint),
+            action = stringResource(R.string.running_now),
+            primary = true,
+            onAction = { amr.tools.answerGate(true) },
+        )
+    })
+}
 
 /** What wants the user's attention now, the most pressing first. */
 @Composable
@@ -331,6 +351,7 @@ private fun GameCard(
     onLaunch: () -> Unit,
     onRepair: () -> Unit,
     onEnabled: () -> Unit,
+    onAll: () -> Unit,
     onReplaced: () -> Unit,
     onAccess: () -> Unit,
     modifier: Modifier = Modifier,
@@ -375,7 +396,7 @@ private fun GameCard(
                 StatDivider()
                 Stat(replaced.toString(), stringResource(R.string.home_stat_replaced), onReplaced)
                 StatDivider()
-                Stat(total.toString(), stringResource(R.string.home_stat_total), onEnabled)
+                Stat(total.toString(), stringResource(R.string.home_stat_total), onAll)
             }
             Spacer(Modifier.height(18.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -464,14 +485,14 @@ private fun Notice(
 
 /** One of the things reached from the home page in a tap: a line icon over its name. */
 @Composable
-private fun RowScope.Shortcut(icon: VariableSymbol, label: String, enabled: Boolean = true, onClick: () -> Unit) {
+private fun RowScope.Shortcut(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, enabled: Boolean = true, onClick: () -> Unit) {
     val scheme = MiuixTheme.colorScheme
     val tint = if (enabled) scheme.onSurface else scheme.disabledOnSecondaryVariant
     Column(
         Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).clickable(enabled = enabled, onClick = onClick).padding(vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Icon(symbol(icon), contentDescription = null, modifier = Modifier.size(24.dp), tint = tint)
+        Icon(icon, contentDescription = null, modifier = Modifier.size(24.dp), tint = tint)
         Spacer(Modifier.height(8.dp))
         Text(
             label,

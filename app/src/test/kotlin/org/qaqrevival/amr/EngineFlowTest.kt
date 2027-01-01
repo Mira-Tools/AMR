@@ -241,7 +241,10 @@ class EngineFlowTest {
         assertEquals(names.take(2).toSet(), engine(kept).appliedState(server).bundles.keys)
         // Without any record at all they are put back as well: one from the backups, one from the APK.
         val blank = engine(File(tmp, "blank"))
-        assertEquals(names.take(2).toSet(), blank.restoreAll(session(owned)).restored.toSet())
+        // Nothing but a backup tells that this app wrote a file. Another tool's stays until everything is to be taken back.
+        assertEquals(listOf(names[1]), blank.sync(session(owned), emptyList()).restored)
+        assertTrue(File(paths.bundle(names[0])).exists())
+        assertEquals(listOf(names[0]), blank.restoreAll(session(owned)).restored)
         assertFalse(File(paths.bundle(names[0])).exists())
         assertArrayEquals(originals.getValue(names[1]), File(paths.bundle(names[1])).readBytes())
         // And a run with the choices still standing lays them over the right originals.

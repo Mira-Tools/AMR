@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AMR</title>
+<style>
+:root { color-scheme: light dark; --page: #f7f7f7; --card: #fff; --text: #111; --soft: #7a7a7a; --line: #0001; --accent: #3482ff }
+@media (prefers-color-scheme: dark) { :root { --page: #000; --card: #242424; --text: #f2f2f2; --soft: #929292; --line: #fff1; --accent: #277af7 } }
+* { box-sizing: border-box }
+body { margin: 0; background: var(--page); color: var(--text); font: 15px/1.5 system-ui, "Microsoft YaHei", sans-serif }
+main { max-width: 860px; margin: 0 auto; padding: 32px 16px 64px }
+h1 { font-size: 26px; font-weight: 500; margin: 0 0 4px }
+p { margin: 0; color: var(--soft) }
+section { background: var(--card); border-radius: 16px; margin-top: 16px; overflow: hidden }
+#drop { padding: 28px 16px; text-align: center; border: 2px dashed transparent; cursor: pointer }
+#drop.over { border-color: var(--accent) }
+#drop b { display: block; font-weight: 500; margin-bottom: 2px }
+.bar { display: flex; gap: 10px; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--line) }
+.bar input[type=search] { flex: 1; min-width: 0; font: inherit; color: inherit; background: var(--page); border: 0; border-radius: 10px; padding: 8px 12px }
+button { font: inherit; font-weight: 500; border: 0; border-radius: 99px; padding: 7px 14px; background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); cursor: pointer }
+button:disabled { opacity: .4; cursor: default }
+label.row { display: flex; gap: 12px; align-items: center; padding: 10px 16px; cursor: pointer }
+label.row + label.row { border-top: 1px solid var(--line) }
+label.row span { flex: 1; min-width: 0 }
+label.row span, label.row small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+small { display: block; color: var(--soft); font-size: 13px }
+#state { padding: 0 16px }
+#state div { padding: 10px 0 }
+#state div + div { border-top: 1px solid var(--line) }
+progress { width: 100%; accent-color: var(--accent) }
+[hidden] { display: none !important }
+</style>
+</head>
+<body>
+<main>
+<h1>AMR</h1>
+<p id="about"></p>
+<section id="ask" hidden><form class="bar"><input type="search" id="code" autocomplete="off" autofocus><button></button></form></section>
+<div id="all" hidden>
+<section><div id="drop"><b></b><small></small><input type="file" id="files" multiple hidden></div><div id="state"></div></section>
+<section><div class="bar"><input type="search" id="find"><button id="get"></button></div><div id="list"></div></section>
+</div>
+</main>
+<script>
+const zh = navigator.language.startsWith("zh")
+const t = zh ? {
+  key: "手机上显示的连接码", open: "连接", wrong: "连接码不对", gone: "连不上手机。AMR 的互传页面要保持打开。",
+  about: n => `手机里有 ${n} 个 MOD`, send: "发送到手机", hint: "点这里选择压缩包或 .ab 文件，也可以拖进来", find: "搜索",
+  all: "下载全部", some: n => `下载 ${n} 个`, sent: "已发送，请在手机上继续", failed: "没有发送成功", room: "手机空间不足",
+} : {
+  key: "Code shown on the phone", open: "Connect", wrong: "Wrong code", gone: "Cannot reach the phone. Keep the transfer page open in AMR.",
+  about: n => `${n} mods on the phone`, send: "Send to the phone", hint: "Click to choose archives or .ab files, or drop them here", find: "Search",
+  all: "Download all", some: n => `Download ${n}`, sent: "Sent, continue on the phone", failed: "Not sent", room: "Not enough space on the phone",
+}
+const $ = id => document.getElementById(id)
+let key = location.hash.slice(1), mods = [], picked = new Set()
+history.replaceState(null, "", "/")
+const call = (path, more = {}) => fetch(path, { ...more, headers: { "X-AMR-Key": key, ...more.headers } })
+const size = n => n < 1048576 ? Math.ceil(n / 1024) + " KB" : (n / 1048576).toFixed(n < 104857600 ? 1 : 0) + " MB"
+
+$("ask").querySelector("button").textContent = t.open
+$("code").placeholder = t.key
+$("drop").querySelector("b").textContent = t.send
+$("drop").querySelector("small").textContent = t.hint
+$("find").placeholder = t.find
+
+async function start() {
+  let reply = null
+  try { reply = key ? await call("/v1/mods") : null } catch { $("about").textContent = t.gone; return }
+  if (!reply || !reply.ok) {
+    $("about").textContent = key ? t.wrong : ""
+    $("ask").hidden = false
+    return
+  }
+  mods = (await reply.json()).mods
+  $("about").textContent = t.about(mods.length)
+  $("ask").hidden = true
+  $("all").hidden = false
+  draw()
+}
+$("ask").querySelector("form").onsubmit = e => { e.preventDefault(); key = $("code").value.trim(); start() }
+
+const what = m => (m.parts || []).map(p => p.slice(p.indexOf(":") + 1)).join(", ") || m.bundle || ""
+function shown() {
+  const words = $("find").value.toLowerCase().split(/\s+/).filter(Boolean)
+  return mods.filter(m => { const s = [m.name, m.author, m.bundle, what(m), ...(m.tags || [])].join(" ").toLowerCase(); return words.every(w => s.includes(w)) })
+}
+function draw() {
+  $("list").replaceChildren(...shown().slice(0, 500).map(m => {
+    const row = document.createElement("label"); row.className = "row"
+    const box = document.createElement("input"); box.type = "checkbox"; box.checked = picked.has(m.id)
+    box.onchange = () => { box.checked ? picked.add(m.id) : picked.delete(m.id); count() }
+    const text = document.createElement("span"); text.textContent = m.name
+    const line = document.createElement("small"); line.textContent = [what(m), m.author, size(m.size)].filter(Boolean).join(" · ")
+    text.append(line); row.append(box, text); return row
+  }))
+  count()
+}
+function count() { $("get").textContent = picked.size ? t.some(picked.size) : t.all; $("get").disabled = !mods.length }
+$("find").oninput = draw
+$("get").onclick = async () => {
+  const ids = picked.size ? [...picked] : $("find").value ? shown().map(m => m.id) : []
+  const reply = await call("/v1/tickets", { method: "POST", body: JSON.stringify({ ids }) })
+  if (reply.ok) location.href = (await reply.json()).path
+}
+
+function send(file) {
+  const line = document.createElement("div"); line.textContent = file.name
+  const bar = document.createElement("progress"); bar.max = file.size; bar.value = 0
+  line.append(bar); $("state").append(line)
+  return new Promise(done => {
+    const r = new XMLHttpRequest()
+    r.open("POST", "/v1/uploads?name=" + encodeURIComponent(file.name))
+    r.setRequestHeader("X-AMR-Key", key)
+    r.upload.onprogress = e => { bar.value = e.loaded }
+    r.onloadend = () => {
+      const end = document.createElement("small")
+      end.textContent = r.status === 201 ? t.sent : r.status === 507 ? t.room : t.failed
+      bar.replaceWith(end); done()
+    }
+    r.send(file)
+  })
+}
+async function sendAll(files) { for (const f of files) await send(f) }
+$("drop").onclick = () => $("files").click()
+$("files").onclick = e => e.stopPropagation()
+$("files").onchange = () => { sendAll([...$("files").files]); $("files").value = "" }
+for (const name of ["dragover", "dragleave", "drop"]) addEventListener(name, e => {
+  e.preventDefault(); $("drop").classList.toggle("over", name === "dragover")
+  if (name === "drop") sendAll([...e.dataTransfer.files])
+})
+start()
+</script>
+</body>
+</html>

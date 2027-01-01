@@ -47,6 +47,25 @@ class MainActivity : ComponentActivity(), GraphController.Host {
     private val imagesPicker = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         controller.onPreviewImages(uris)
     }
+    private val archiveTarget = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { tools.onArchiveTarget(it) }
+    private val presetTarget = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { tools.onPresetTarget(it) }
+    private val presetPicker = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { tools.onPresetsPicked(it) }
+    private val backupFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tools.onBackupFolder(it, restore = false) }
+    private val restoreFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tools.onBackupFolder(it, restore = true) }
+    private val localNetwork = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> if (granted) tools.openTransfer() }
+    private val tools get() = AmrApplication.graph.tools
+
+    override fun pickArchiveTarget(name: String) { runCatching { archiveTarget.launch(name) } }
+    override fun pickPresetTarget(name: String) { runCatching { presetTarget.launch(name) } }
+    override fun pickPresets() { runCatching { presetPicker.launch(arrayOf("*/*")) } }
+    override fun pickBackupFolder(restore: Boolean) { runCatching { (if (restore) restoreFolder else backupFolder).launch(null) } }
+    override fun send(intent: Intent) { runCatching { startActivity(Intent.createChooser(intent, null)) } }
+    override fun requestLocalNetwork() { if (Build.VERSION.SDK_INT >= 37) localNetwork.launch(Manifest.permission.ACCESS_LOCAL_NETWORK) }
+    override fun keepScreenOn(on: Boolean) = runOnUiThread {
+        val flag = android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        if (on) window.addFlags(flag) else window.clearFlags(flag)
+    }
+
     private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         controller.onNotificationPermissionResult()
     }

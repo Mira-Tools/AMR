@@ -57,12 +57,6 @@ fun SettingsPage() {
     val operators by amr.operators.collectAsState()
     val release by amr.release.collectAsState()
     val language by amr.language.collectAsState()
-    var backupSize by remember { mutableLongStateOf(-1L) }
-    var clearBackups by remember { mutableStateOf(false) }
-    var librarySize by remember { mutableLongStateOf(0L) }
-    var libraryBackup by remember { mutableStateOf(false) }
-    var libraryRestore by remember { mutableStateOf(false) }
-    var libraryDelete by remember { mutableStateOf(false) }
     var restoreAll by remember { mutableStateOf(false) }
     val hd by amr.hd.collectAsState()
     var catalogNote by remember { mutableStateOf<String?>(null) }
@@ -70,14 +64,6 @@ fun SettingsPage() {
     var updateNote by remember { mutableStateOf<String?>(null) }
     var updateBusy by remember { mutableStateOf(false) }
     val busy = progress != null
-    // Backups change with every operation, so the figure is re-read whenever one ends.
-    LaunchedEffect(game.server, busy) {
-        if (!busy) {
-            backupSize = amr.backupSize()
-            librarySize = amr.libraryBackupSize()
-        }
-    }
-
     val current = amr.info.versionName
     val newer = release?.takeIf { isNewerVersion(it.version, current) }
     val canInstall = newer?.canInstallOver(current) == true
@@ -100,11 +86,11 @@ fun SettingsPage() {
                         endActions = { EndText(accessLabel(access)) },
                         onClick = { navigator.push(Route.Access) },
                     )
-                    SwitchPreference(
-                        checked = settings.stopGameBeforeApply,
-                        onCheckedChange = { amr.setStopGame(it) },
-                        title = stringResource(R.string.settings_stop_game),
-                    )
+                    Dropdown(
+                        title = stringResource(R.string.settings_while_running),
+                        items = org.qaqrevival.amr.core.WhileRunning.entries.map { stringResource(it.label) },
+                        selected = settings.whileRunning.ordinal,
+                    ) { amr.setWhileRunning(org.qaqrevival.amr.core.WhileRunning.entries[it]) }
                 }
             },
             "quality" to {
@@ -170,26 +156,18 @@ fun SettingsPage() {
                         onClick = { navigator.push(Route.Applied) },
                     )
                     ArrowPreference(
-                        title = stringResource(R.string.settings_backups),
-                        summary = stringResource(R.string.settings_backups_summary),
-                        endActions = { if (backupSize >= 0) EndText(formatBytes(backupSize)) },
-                        enabled = !busy,
-                        onClick = { clearBackups = true },
+                        title = stringResource(R.string.health_title),
+                        summary = stringResource(R.string.health_summary),
+                        onClick = { navigator.push(Route.Health) },
                     )
-                    val keeps = listOf(0, 1, 2, 3, 5)
-                    Dropdown(
-                        title = stringResource(R.string.settings_keep_backups),
-                        summary = stringResource(R.string.settings_keep_backups_summary),
-                        items = keeps.map { it.toString() },
-                        selected = keeps.indexOf(settings.keepBackupVersions).coerceAtLeast(0),
-                    ) { amr.setKeepBackups(keeps[it]) }
-                    // Only there after an older library was converted, until it is deleted.
-                    if (librarySize > 0) ArrowPreference(
-                        title = stringResource(R.string.library_backup),
-                        summary = stringResource(R.string.library_backup_summary),
-                        endActions = { EndText(formatBytes(librarySize)) },
-                        enabled = !busy,
-                        onClick = { libraryBackup = true },
+                    ArrowPreference(
+                        title = stringResource(R.string.storage_title),
+                        summary = stringResource(R.string.storage_summary),
+                        onClick = { navigator.push(Route.Storage) },
+                    )
+                    ArrowPreference(
+                        title = stringResource(R.string.transfer_title),
+                        onClick = { navigator.push(Route.Transfer) },
                     )
                 }
             },
@@ -325,60 +303,6 @@ fun SettingsPage() {
             }
         }
     }
-    ConfirmDialog(
-        show = clearBackups,
-        title = stringResource(R.string.backups_clear_title),
-        message = stringResource(R.string.backups_clear_message),
-        confirm = stringResource(R.string.action_clear),
-        onDismiss = { clearBackups = false },
-        onConfirm = {
-            scope.launch {
-                amr.clearBackups()
-                backupSize = amr.backupSize()
-            }
-        },
-    )
-    // Restoring and deleting are each asked once more: neither can be taken back.
-    AmrDialog(
-        show = libraryBackup,
-        title = stringResource(R.string.library_backup),
-        summary = stringResource(R.string.library_backup_message, formatBytes(librarySize)),
-        onDismissRequest = { libraryBackup = false },
-        dismiss = stringResource(R.string.library_backup_restore),
-        onDismissAction = {
-            libraryBackup = false
-            libraryRestore = true
-        },
-        confirm = stringResource(R.string.library_backup_delete),
-        danger = true,
-        onConfirm = {
-            libraryBackup = false
-            libraryDelete = true
-        },
-    )
-    ConfirmDialog(
-        show = libraryRestore,
-        title = stringResource(R.string.library_backup_restore_title),
-        message = stringResource(R.string.library_backup_restore_message),
-        confirm = stringResource(R.string.action_restore),
-        danger = true,
-        onDismiss = { libraryRestore = false },
-        onConfirm = { amr.restoreLibrary() },
-    )
-    ConfirmDialog(
-        show = libraryDelete,
-        title = stringResource(R.string.library_backup_delete_title),
-        message = stringResource(R.string.library_backup_delete_message, formatBytes(librarySize)),
-        confirm = stringResource(R.string.action_delete),
-        danger = true,
-        onDismiss = { libraryDelete = false },
-        onConfirm = {
-            scope.launch {
-                amr.deleteLibraryBackup()
-                librarySize = amr.libraryBackupSize()
-            }
-        },
-    )
     ConfirmDialog(
         show = restoreAll,
         title = stringResource(R.string.restore_all_title),

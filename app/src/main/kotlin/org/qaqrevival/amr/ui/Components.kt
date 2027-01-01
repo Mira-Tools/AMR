@@ -163,7 +163,12 @@ fun <T : Any> rememberLast(value: T?): T? {
 // ---- page frame ----------------------------------------------------------------------------------
 
 /** A search a page offers from its top bar: [results] lists what matches the typed query. */
-class PageSearch(val hint: String, val results: LazyListScope.(query: String) -> Unit)
+class PageSearch(
+    val hint: String,
+    /** Work a query needs before [results] can list anything; one typed over is given up. */
+    val prepare: (suspend (query: String) -> Unit)? = null,
+    val results: LazyListScope.(query: String) -> Unit,
+)
 
 /**
  * Other views of the page to change to (its [items], the current one selected). The page's title
@@ -305,6 +310,7 @@ fun PageScaffold(
                 scrollOffset = { if (results.firstVisibleItemIndex > 0) Float.MAX_VALUE else results.firstVisibleItemScrollOffset.toFloat() },
                 blurEnabled = backdrop != null,
             ) { query ->
+                if (search.prepare != null) LaunchedEffect(query, search.prepare) { search.prepare.invoke(query) }
                 // The overlay lays its input over the top of this column.
                 val field = GlassSearchOverlayDefaults.BarHeight + GlassSearchOverlayDefaults.VerticalPadding * 2
                 LazyColumn(

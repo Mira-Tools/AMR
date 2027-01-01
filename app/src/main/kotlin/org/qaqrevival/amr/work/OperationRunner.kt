@@ -27,6 +27,7 @@ import org.qaqrevival.amr.core.AppRelease
 import org.qaqrevival.amr.core.ArtworkQuality
 import org.qaqrevival.amr.core.ContextTexts
 import org.qaqrevival.amr.core.QualityScope
+import org.qaqrevival.amr.core.WhileRunning
 import org.qaqrevival.amr.core.formatBytes
 import org.qaqrevival.amr.core.reason
 import org.qaqrevival.amr.engine.GameSession
@@ -36,6 +37,9 @@ import org.qaqrevival.amr.engine.UpdateReport
 import org.qaqrevival.amr.game.GameInstalls
 import org.qaqrevival.amr.hd.HdScope
 import org.qaqrevival.amr.library.ArchiveVolumes
+import org.qaqrevival.amr.library.ChangeCause
+import org.qaqrevival.amr.library.ChangeKind
+import org.qaqrevival.amr.library.RotateAt
 import org.qaqrevival.amr.library.ImportItem
 import org.qaqrevival.amr.library.PartRef
 import org.qaqrevival.amr.library.ImportSource
@@ -83,6 +87,15 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
 
     private val selections = ApplySelections(graph.library)
     private val applyQueue = ApplyQueue(scope, save = ::choose, apply = ::apply, failed = { failure(t(R.string.op_apply), it) })
+
+    internal val gate = GameGate(
+        running = { gameRunning(ask = true) },
+        mode = { graph.settings.current.whileRunning },
+        // The notification keeps the app alive until the game is closed.
+        waiting = ::startService,
+    )
+    private suspend fun gameRunning(ask: Boolean): Boolean =
+        runCatching { graph.games.remote(ask).isRunning(graph.games.selectedServer().packageName) }.getOrDefault(false)
 
     val busy: Boolean get() = _progress.value != null
 
@@ -156,20 +169,44 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
      * Has the game use the versions [use] for their parts, and its own files for the parts of
      * [drop]. Choices show at once and are written together shortly after.
      */
-    fun choose(use: Collection<String>, drop: Collection<String> = emptyList()): Unit = applyQueue.choose(use, drop)
+    fun choose(use: Collection<String>, drop: Collection<String> = emptyList(), cause: ChangeCause = ChangeCause()): Unit =
+        applyQueue.choose(use, drop, cause)
 
     private suspend fun choose(choice: Choice): Set<String> {
         awaitLibrary()
-        return selections.save(choice) { t(R.string.parts_pending) }
+        return recorded(choice.cause) { selections.save(choice) { t(R.string.parts_pending) } }
+    }
+
+    /** Notes what [change] does to the choices, so it can be taken back. */
+    private suspend fun <T> recorded(cause: ChangeCause, change: suspend () -> T): T {
+        val before = graph.library.chosen().mapTo(HashSet()) { it.id }
+        return change().also { graph.book.record(cause, before, graph.library.mods.value) }
+    }
+
+    /**
+     * A turn for what changes the game's files: taken once they can be changed. A game that was started while
+     * others had theirs is waited for again. [block] is told whether to close a game that runs.
+     */
+    private suspend fun <T> writing(title: String, detailed: Boolean = false, stopper: Stopper? = null, block: suspend (Progress, Boolean) -> T): T {
+        while (true) {
+            val close = gate.pass()
+            var ran = false
+            val result = exclusive(title, detailed, stopper) { progress ->
+                if (!close && gameRunning(ask = false)) null else block(progress, close).also { ran = true }
+            }
+            @Suppress("UNCHECKED_CAST")
+            if (ran) return result as T
+        }
     }
 
     fun requestApply() {
         applyQueue.request()
     }
 
-    private suspend fun prepare(session: GameSession) {
+    /** @param close the player said, now or in the settings, that the game may be closed for this. */
+    private suspend fun prepare(session: GameSession, close: Boolean) {
         if (session.fs.isRunning(session.server.packageName)) {
-            if (graph.settings.current.stopGameBeforeApply) {
+            if (close) {
                 session.fs.forceStop(session.server.packageName)
                 delay(600)
             } else {
@@ -182,25 +219,27 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
         val title = t(R.string.op_apply)
         val stopper = Stopper()
         runCatching {
-            exclusive(title, stopper = stopper) { progress ->
+            writing(title, stopper = stopper) { progress, close ->
                 val open = selections.take(targets)
                 val session: GameSession
                 val report = try {
                     session = graph.games.session()
-                    prepare(session)
+                    prepare(session, close)
                     settle(session, progress)
                     graph.engine.sync(session, graph.library.chosen(), progress = progress, targets = targets, stopRequested = { stopper.requested })
                 } catch (e: Throwable) {
                     selections.revert(open)
+                    graph.book.settle(graph.library.mods.value)
                     throw e
                 }
                 selections.revert(open.filterKeys { it in report.rejected })
+                if (report.rejected.isNotEmpty()) graph.book.settle(graph.library.mods.value)
                 _update.value = graph.engine.check(session, graph.library.chosen(), targets = report.targets, previous = _update.value)
                 graph.hd.enqueue(report.hdWaiting)
                 if (!stopper.requested) tidyBackups(session, report)
                 report
             }
-        }.onSuccess { emit(summary(title, it)) }.onFailure { failure(title, it) }
+        }.onSuccess { emit(summary(title, it).copy(undo = graph.book.takeFresh())) }.onFailure { failure(title, it) }
     }
 
     /** Once every file is as it should be, originals of versions the game has left behind go, down to the number that is to be kept. */
@@ -209,6 +248,12 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
         val referenced = graph.engine.appliedState(session.server).bundles.values.mapTo(HashSet()) { it.originalMd5 }
         val freed = runCatching { graph.backups.prune(session.server, referenced, graph.settings.current.keepBackupVersions) }.getOrDefault(0)
         if (freed > 0) graph.log.info(t(R.string.log_backups_cleared, formatBytes(freed)))
+    }
+
+    /** Deletes the originals nothing in use needs; returns the bytes freed. Between operations: one that is writing has saved originals it has not noted yet. */
+    suspend fun clearBackups(): Long = mutex.withLock {
+        val server = graph.games.selectedServer()
+        graph.backups.prune(server, graph.engine.appliedState(server).bundles.values.mapTo(HashSet()) { it.originalMd5 }, 0)
     }
 
     /** Files imported before the game could be read are cut into their parts now that it can. */
@@ -280,6 +325,7 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
                 val session = graph.games.session(askPermission = false)
                 if (graph.importer.unsettled(session).isNotEmpty() && !busy) exclusive(t(R.string.op_import)) { settle(session, it) }
                 checkWhenIdle(session)
+                rotateDue()
                 graph.hd.resume()
             }.onFailure {
                 if (it is CancellationException) throw it
@@ -292,16 +338,16 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
         scope.launch {
             val title = t(R.string.op_repair)
             val stopper = Stopper()
-            runCatching { exclusive(title, stopper = stopper) { repairNow(it, stopper) } }
+            runCatching { writing(title, stopper = stopper) { progress, close -> repairNow(progress, stopper, close) } }
                 .onSuccess { emit(summary(title, it)) }
                 .onFailure { failure(title, it) }
         }
     }
 
     /** Called under mutex by both the UI and the background worker. */
-    private suspend fun repairNow(progress: Progress, stopper: Stopper): SyncReport {
+    private suspend fun repairNow(progress: Progress, stopper: Stopper, close: Boolean): SyncReport {
         val session = graph.games.session(askPermission = false)
-        prepare(session)
+        prepare(session, close)
         settle(session, progress)
         _update.value = null
         Notifications.cancel(context, Notifications.ID_UPDATE)
@@ -316,16 +362,17 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
         }
     }
 
-    /** Called by the worker: run [repairNow] under the shared lock. */
-    suspend fun repairExclusive(progress: (OperationProgress) -> Unit): SyncReport {
+    /** Called by the worker: run [repairNow] under the shared lock. Only when it was [asked] for may it close the game. */
+    suspend fun repairExclusive(asked: Boolean, progress: (OperationProgress) -> Unit): SyncReport {
         awaitLibrary()
         return mutex.withLock {
             val title = t(R.string.op_repair)
+            val close = asked && graph.settings.current.whileRunning == WhileRunning.CLOSE
             val stopper = Stopper().also { this.stopper = it }
             fun shown(it: OperationProgress) = it.copy(canStop = true, stopping = stopper.requested)
             _progress.value = shown(OperationProgress(title))
             try {
-                graph.log.measure(title) { repairNow(OperationReporter(title, foreground = { progress(shown(it)) }) { _progress.value = shown(it) }, stopper) }
+                graph.log.measure(title) { repairNow(OperationReporter(title, foreground = { progress(shown(it)) }) { _progress.value = shown(it) }, stopper, close) }
             } finally {
                 this.stopper = null
                 _progress.value = null
@@ -335,9 +382,9 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
 
     /** Rebuilds files whose enlarged pages are ready. It never stops a running game for that; false asks to try later. */
     internal suspend fun placeHd(keys: Set<String>): Boolean {
-        val session = graph.games.session(askPermission = false)
-        if (session.fs.isRunning(session.server.packageName)) return false
+        if (gameRunning(ask = false)) return false
         return exclusive(t(R.string.hd_placing)) { progress ->
+            val session = graph.games.session(askPermission = false)
             // It may have been started while another operation had its turn.
             if (session.fs.isRunning(session.server.packageName)) return@exclusive false
             val report = graph.engine.sync(session, graph.library.chosen(), force = keys, progress = progress, quality = keys.associateWith { true })
@@ -354,11 +401,12 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
     private fun updateArtwork(choice: QualityScope, enabled: Boolean) {
         scope.launch {
             val title = t(if (enabled) R.string.quality_on else R.string.quality_off)
+            // The switch itself and the previews do not wait for a game that runs.
+            graph.settings.setQuality(choice, enabled)
+            if (choice.global) if (enabled) graph.hd.allow() else graph.hd.stop()
             val stopper = Stopper()
             runCatching {
-                exclusive(title, detailed = choice.logical == null, stopper = stopper) { progress ->
-                    graph.settings.setQuality(choice, enabled)
-                    if (choice.global) if (enabled) graph.hd.allow() else graph.hd.stop()
+                writing(title, detailed = choice.logical == null, stopper = stopper) { progress, close ->
                     val policy = graph.settings.readQuality()
                     val session = graph.games.session()
                     val previous = graph.engine.appliedState(session.server)
@@ -374,8 +422,8 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
                         ArtworkQuality.supportsMod(path) && choice.matches(path) &&
                             (policy.permits(path) || (previous.bundles[path]?.enhancedPages ?: 0) > 0)
                     }.associateWith(policy::permits)
-                    if (target.isEmpty()) return@exclusive SyncReport()
-                    prepare(session)
+                    if (target.isEmpty()) return@writing SyncReport()
+                    prepare(session, close)
                     val report = graph.engine.sync(session, mods, progress = progress, quality = target, stopRequested = { stopper.requested })
                     graph.hd.enqueue(report.hdWaiting)
                     _update.value = graph.engine.check(session, graph.library.chosen(), targets = report.targets, previous = _update.value)
@@ -418,20 +466,22 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
         scope.launch {
             val title = t(R.string.op_restore_all)
             runCatching {
-                exclusive(title) { progress ->
+                writing(title) { progress, close ->
                     val session = graph.games.session()
-                    prepare(session)
-                    val previous = selections.clear()
+                    prepare(session, close)
+                    val previous = recorded(ChangeCause(ChangeKind.RESTORE)) { selections.clear() }
                     val report = try {
                         graph.engine.restoreAll(session, progress)
                     } catch (e: Throwable) {
                         selections.revert(previous)
+                        graph.book.settle(graph.library.mods.value)
                         throw e
                     }
                     selections.revert(previous.filterKeys { it in report.rejected })
+                    if (report.rejected.isNotEmpty()) graph.book.settle(graph.library.mods.value)
                     report
                 }
-            }.onSuccess { emit(summary(title, it)) }.onFailure { failure(title, it) }
+            }.onSuccess { emit(summary(title, it).copy(undo = graph.book.takeFresh())) }.onFailure { failure(title, it) }
         }
     }
 
@@ -462,22 +512,24 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
         scope.launch {
             val title = t(R.string.op_delete)
             val gone = ids.toSet()
+            // Also one no longer in use whose files have not been put back yet. With the game
+            // gone from the device there are no files of its to keep right.
+            fun laid(): Boolean {
+                val server = graph.games.selectedServer()
+                return GameInstalls.find(context, server) != null && (graph.library.mods.value.any { it.inUse && it.id in gone } ||
+                    graph.engine.appliedState(server).bundles.values.any { record -> record.layers.any { it.substringBefore(':') in gone } })
+            }
             runCatching {
-                exclusive(title) { progress ->
+                suspend fun remove(progress: Progress, close: Boolean) {
                     val mods = graph.library.mods.value.filter { it.id in gone }
                     // Recheck after taking the operation lock, before touching any game files.
                     if (part != null) check(gone.size == 1 && mods.singleOrNull()?.info?.slots?.singleOrNull() == part) {
                         t(R.string.part_delete_blocked)
                     }
                     val files = mods.mapNotNull { it.info.file.logical?.lowercase() }.toSet()
-                    // Also one no longer in use whose files have not been put back yet. With the game
-                    // gone from the device there are no files of its to keep right.
-                    val server = graph.games.selectedServer()
-                    val laid = GameInstalls.find(context, server) != null && (mods.any { it.inUse } ||
-                        graph.engine.appliedState(server).bundles.values.any { record -> record.layers.any { it.substringBefore(':') in gone } })
-                    if (laid) {
+                    if (laid()) {
                         val session = graph.games.session()
-                        prepare(session)
+                        prepare(session, close)
                         val staying = graph.library.chosen().filter { it.id !in gone }
                         graph.engine.sync(session, staying, progress = progress, targets = files.takeIf { it.isNotEmpty() })
                     }
@@ -485,6 +537,7 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
                     // What the last check said about them went with them.
                     _update.value = _update.value?.let { it.copy(affectedMods = it.affectedMods - gone, absent = it.absent - gone) }
                 }
+                if (withContext(Dispatchers.IO) { laid() }) writing(title, block = ::remove) else exclusive(title) { remove(it, false) }
             }.onSuccess { emit(OperationResult(title, q(R.plurals.deleted_mods, ids.size), true)) }
                 .onFailure { failure(title, it) }
         }
@@ -536,6 +589,28 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
         val import = _usable.value ?: return
         _usable.value = null
         if (use) choose(import.ids)
+    }
+
+    /** Asks once whether to use these versions. */
+    internal fun offer(ids: List<String>) = offer(ids, ids.size, 0)
+
+    /** Shows how something that did not need a turn went. */
+    internal fun report(result: OperationResult) = emit(result)
+
+    /** Other work on the library, in the turn operations take; [block] returns null when its end shows by itself.
+     * It can be stopped at any point, so it has to leave only whole things behind when it is cancelled. */
+    internal fun run(title: String, block: suspend (Progress) -> OperationResult?) {
+        scope.launch {
+            val stopper = Stopper()
+            runCatching {
+                exclusive(title, detailed = true, stopper = stopper) { progress ->
+                    var result: OperationResult? = null
+                    if (stopper.run { result = block(progress) }) result else OperationResult(title, t(R.string.stopped), true)
+                }
+            }
+                .onSuccess { if (it != null) emit(it) }
+                .onFailure { if (it is CancellationException) throw it else failure(title, it) }
+        }
     }
 
     private fun offer(ids: List<String>, imported: Int, absent: Int) {
@@ -667,6 +742,28 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
         _found.value = null
     }
 
+    private suspend fun rotate(at: RotateAt, part: String? = null): Boolean {
+        val (use, drop) = graph.rotations.draw(at, part) ?: return false
+        choose(use, drop, ChangeCause(ChangeKind.ROTATION))
+        return true
+    }
+
+    /** Moves the rotation of [part] on now. */
+    fun rotateNow(part: String) {
+        scope.launch {
+            runCatching {
+                awaitLibrary()
+                if (!rotate(RotateAt.MANUAL, part)) emit(OperationResult(t(R.string.rotation_title), t(R.string.rotation_same), true))
+            }.onFailure { failure(t(R.string.rotation_title), it) }
+        }
+    }
+
+    /** Rotations by the hour, while the game is closed: when the app is opened and in the background check. */
+    suspend fun rotateDue() {
+        if (graph.games.sessions.value == null || !graph.library.loaded.value || busy || gate.state.value != GateState.OPEN || gameRunning(ask = false)) return
+        if (rotate(RotateAt.HOURS)) applyQueue.flush()
+    }
+
     fun launchGame() {
         scope.launch {
             val server = graph.games.selectedServer()
@@ -678,6 +775,13 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
             if (!graph.library.loaded.value) {
                 runCatching { awaitLibrary() }.onFailure { failure(t(R.string.op_launch), it); return@launch }
             }
+            // A running game is only brought back: what waits for it to be closed stays waiting. One that was closed
+            // a moment ago is not started before that is written.
+            if (gameRunning(ask = false)) {
+                context.startActivity(intent)
+                return@launch
+            }
+            rotate(RotateAt.LAUNCH)
             // A version may already be shown as selected while its game write is
             // still coalescing. Let that write finish before starting the game.
             applyQueue.flush()
@@ -692,7 +796,7 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
             if (report != null) {
                 if (report.needsRepair && graph.settings.current.autoRepair) {
                     val stopper = Stopper()
-                    runCatching { exclusive(t(R.string.op_repair), stopper = stopper) { repairNow(it, stopper) } }
+                    runCatching { exclusive(t(R.string.op_repair), stopper = stopper) { repairNow(it, stopper, close = false) } }
                 }
             }
             context.startActivity(intent)

@@ -37,6 +37,17 @@ sealed interface Route : NavKey {
     @Serializable data object Access : Route
     @Serializable data object ScanFolders : Route
     @Serializable data object About : Route
+    /** What the game has from here now, by whom it is for. */
+    @Serializable data object InUse : Route
+    @Serializable data object History : Route
+    /** @param rotation opens on the parts that change by themselves. */
+    @Serializable data class Presets(val rotation: Boolean = false) : Route
+    @Serializable data class Preset(val id: String) : Route
+    @Serializable data object Health : Route
+    @Serializable data object Storage : Route
+    /** @param kind a [org.qaqrevival.amr.ui.pages.StorageKind]. */
+    @Serializable data class StorageList(val kind: String) : Route
+    @Serializable data object Transfer : Route
 }
 
 /** A page that lists parts, and can show the page of one of them beside the list. */

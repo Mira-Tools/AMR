@@ -14,6 +14,13 @@ enum class ThemeMode(@StringRes val label: Int) {
     MONET_DARK(R.string.theme_monet_dark),
 }
 
+/** What becomes of a change made while the game runs. */
+enum class WhileRunning(@StringRes val label: Int) {
+    ASK(R.string.running_ask),
+    CLOSE(R.string.running_close),
+    WAIT(R.string.running_wait),
+}
+
 data class AppSettings(
     val quality: ArtworkQuality = ArtworkQuality(),
     val hdMode: org.qaqrevival.amr.hd.HdMode = org.qaqrevival.amr.hd.HdMode.FAST,
@@ -25,7 +32,7 @@ data class AppSettings(
     val autoRepair: Boolean = true,
     val backgroundCheck: Boolean = true,
     val checkIntervalHours: Int = 6,
-    val stopGameBeforeApply: Boolean = true,
+    val whileRunning: WhileRunning = WhileRunning.ASK,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val glassEffects: Boolean = true,
     val onlineImages: Boolean = true,

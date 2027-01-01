@@ -10,9 +10,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import org.qaqrevival.amr.library.ChangeCause
 
 /** Which versions to use, and which to give their parts back to the game. */
-internal class Choice(val use: Collection<String>, val drop: Collection<String> = emptyList())
+internal class Choice(val use: Collection<String>, val drop: Collection<String> = emptyList(), val cause: ChangeCause = ChangeCause())
 
 /** Saves choices in arrival order, then coalesces work without dropping affected files. */
 internal class ApplyQueue(
@@ -71,10 +72,10 @@ internal class ApplyQueue(
         }
     }
 
-    fun choose(use: Collection<String>, drop: Collection<String> = emptyList()) {
+    fun choose(use: Collection<String>, drop: Collection<String> = emptyList(), cause: ChangeCause = ChangeCause()) {
         if (use.isEmpty() && drop.isEmpty()) return
         outstanding.update { it + 1 }
-        choices.trySend(Choice(use.toList(), drop.toList()))
+        choices.trySend(Choice(use.toList(), drop.toList(), cause))
     }
 
     fun request(targets: Set<String>? = null) {

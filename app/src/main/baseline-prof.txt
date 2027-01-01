@@ -1,0 +1,74 @@
+# What is compiled ahead of the first start: opening the app, the home page and the grids, a part
+# with its versions, and a model being played. Written by hand from the code these go through, as
+# no device records it; the libraries bring profiles of their own, except miuix.
+
+# Opening: the graph of services, the library's records, the catalogue.
+HSPLorg/qaqrevival/amr/AmrApplication;->**(**)**
+HSPLorg/qaqrevival/amr/AmrApplication$**;->**(**)**
+HSPLorg/qaqrevival/amr/MainActivity;->**(**)**
+HSPLorg/qaqrevival/amr/MainActivity$**;->**(**)**
+HSPLorg/qaqrevival/amr/core/**;->**(**)**
+HSPLorg/qaqrevival/amr/catalog/**;->**(**)**
+HSPLorg/qaqrevival/amr/game/**;->**(**)**
+HSPLorg/qaqrevival/amr/library/ModLibrary;->**(**)**
+HSPLorg/qaqrevival/amr/library/ModLibrary$**;->**(**)**
+HSPLorg/qaqrevival/amr/library/ModAssociations;->**(**)**
+HSPLorg/qaqrevival/amr/library/LibraryIndex;->**(**)**
+HSPLorg/qaqrevival/amr/library/LibraryIndex$**;->**(**)**
+HSPLorg/qaqrevival/amr/library/ModInfo**;->**(**)**
+HSPLorg/qaqrevival/amr/library/ModFile**;->**(**)**
+HSPLorg/qaqrevival/amr/library/LibraryMod;->**(**)**
+HSPLorg/qaqrevival/amr/library/PartModelsKt**;->**(**)**
+HSPLorg/qaqrevival/amr/library/PartRef;->**(**)**
+HSPLorg/qaqrevival/amr/library/PartSlot;->**(**)**
+HSPLorg/qaqrevival/amr/library/ContentTypes;->**(**)**
+HSPLorg/qaqrevival/amr/library/ChoiceBook**;->**(**)**
+HSPLorg/qaqrevival/amr/library/SavedState**;->**(**)**
+HSPLorg/qaqrevival/amr/work/OperationRunner**;->**(**)**
+HSPLorg/qaqrevival/amr/work/ApplyQueue**;->**(**)**
+PLorg/qaqrevival/amr/engine/AppliedStore;->**(**)**
+PLorg/qaqrevival/amr/privileged/**;->**(**)**
+
+# The frame of every page, and the pages of a first visit.
+HSPLorg/qaqrevival/amr/ui/*;->**(**)**
+HSPLorg/qaqrevival/amr/ui/pages/HomePageKt**;->**(**)**
+HSPLorg/qaqrevival/amr/ui/pages/OverlaysKt**;->**(**)**
+HPLorg/qaqrevival/amr/ui/pages/CategoriesPageKt**;->**(**)**
+HPLorg/qaqrevival/amr/ui/pages/OperatorsPageKt**;->**(**)**
+HPLorg/qaqrevival/amr/ui/pages/OperatorPageKt**;->**(**)**
+HPLorg/qaqrevival/amr/ui/pages/PartsPageKt**;->**(**)**
+HPLorg/qaqrevival/amr/ui/pages/PartsModel;->**(**)**
+HPLorg/qaqrevival/amr/ui/pages/PartSection;->**(**)**
+HPLorg/qaqrevival/amr/ui/pages/ModsPageKt**;->**(**)**
+HPLorg/qaqrevival/amr/ui/pages/InUsePageKt**;->**(**)**
+HPLorg/qaqrevival/amr/ui/viewer/**;->**(**)**
+
+# Reading a bundle for a preview, and every frame of a model.
+HPLorg/qaqrevival/amr/viewer/**;->**(**)**
+HPLorg/qaqrevival/amr/library/AndroidViewerMedia**;->**(**)**
+HPLorg/qaqrevival/amr/library/PartThumbnails**;->**(**)**
+HPLorg/qaqrevival/amr/library/OpenedMods**;->**(**)**
+HPLorg/qaqrevival/amr/unity/NativeKernels;->**(**)**
+HPLorg/qaqrevival/amr/unity/ark/**;->**(**)**
+HPLorg/qaqrevival/amr/unity/assets/BundleContents**;->**(**)**
+HPLorg/qaqrevival/amr/unity/assets/IndexedBundle**;->**(**)**
+HPLorg/qaqrevival/amr/unity/assets/ParsedObject;->**(**)**
+HPLorg/qaqrevival/amr/unity/assets/Textures**;->**(**)**
+HPLorg/qaqrevival/amr/unity/bundle/**;->**(**)**
+HPLorg/qaqrevival/amr/unity/compress/**;->**(**)**
+HPLorg/qaqrevival/amr/unity/io/**;->**(**)**
+HPLorg/qaqrevival/amr/unity/merge/BundleParts**;->**(**)**
+HPLorg/qaqrevival/amr/unity/serialized/**;->**(**)**
+HPLorg/qaqrevival/amr/unity/spine/**;->**(**)**
+
+# miuix draws every page.
+HSPLtop/yukonga/miuix/kmp/basic/**;->**(**)**
+HSPLtop/yukonga/miuix/kmp/theme/**;->**(**)**
+HSPLtop/yukonga/miuix/kmp/nav/**;->**(**)**
+HSPLtop/yukonga/miuix/kmp/glass/**;->**(**)**
+HSPLtop/yukonga/miuix/kmp/blur/**;->**(**)**
+HSPLtop/yukonga/miuix/kmp/material/**;->**(**)**
+HSPLtop/yukonga/miuix/kmp/squircle/**;->**(**)**
+HSPLtop/yukonga/miuix/kmp/symbol/**;->**(**)**
+HSPLtop/yukonga/miuix/kmp/utils/**;->**(**)**
+HPLtop/yukonga/miuix/kmp/preference/**;->**(**)**
