@@ -393,6 +393,15 @@ class EngineFlowTest {
         assertEquals(jobs.size, compute().size)
         place()
         assertTrue(engine.hdOutdated(session()).isEmpty())
+        // Files whose pages the game could not read in full are written again, with the same pages.
+        assertTrue(saved().wholeLevels && engine.untidy(GameServer.OFFICIAL, library.chosen()).isEmpty())
+        val enlargedPages = saved().enhancedPages
+        record.save(GameServer.OFFICIAL, record.load(GameServer.OFFICIAL).let { it.copy(bundles = mapOf(path to saved().copy(wholeLevels = false))) })
+        assertEquals(setOf(path), engine.untidy(GameServer.OFFICIAL, library.chosen()))
+        assertFalse(engine.check(session(), library.chosen()).needsRepair)
+        engine.sync(session(), library.chosen(), force = setOf(path), targets = setOf(path))
+        assertEquals(enlargedPages to true, saved().enhancedPages to saved().wholeLevels)
+        assertTrue(engine.untidy(GameServer.OFFICIAL, library.chosen()).isEmpty())
         // What an older version of the app enlarged without a model is thrown out, not made again from there.
         record.save(GameServer.OFFICIAL, record.load(GameServer.OFFICIAL).let { it.copy(bundles = mapOf(path to saved().copy(enhancementVersion = 2, hdModel = null))) })
         assertTrue(engine.hdOutdated(session()).isEmpty())

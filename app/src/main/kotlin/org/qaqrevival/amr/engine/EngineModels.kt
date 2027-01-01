@@ -43,9 +43,13 @@ data class AppliedBundle(
     val wholeNodes: Boolean? = null,
     /** False when a mod's textures went in as whole `.astc` files, which the game draws out of place. Null until it was looked at. */
     val plainTextures: Boolean? = null,
+    /** Enlarged pages were stored with room for every level the game reads. Without it a picture can stay empty. */
+    val wholeLevels: Boolean = false,
 ) {
     /** Enlarged without a model, which only took up space. */
     val oldHd: Boolean get() = enhancedPages > 0 && enhancementVersion < HD_VERSION
+    /** To be written again with the same pages. */
+    val cutLevels: Boolean get() = enhancedPages > 0 && !oldHd && !wholeLevels
 }
 
 /** Raised when enlarged pages have to be made again whatever their model. */

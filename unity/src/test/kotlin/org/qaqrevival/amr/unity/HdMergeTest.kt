@@ -82,6 +82,7 @@ class HdMergeTest {
                     assertTrue(maxOf(t.width, t.height) <= 4096 && t.width >= o.width * 1.25)
                     assertEquals(v.int("m_CompleteImageSize"), t.data.size)
                     assertTrue(v.int("m_MipCount") in 1..2)
+                    if (v.int("m_MipCount") == 2) assertEquals(TextureFormat.chain(t.format, t.width, t.height), t.data.size.toLong())
                     if (v.int("m_MipCount") == 2) assertEquals(2, v.map("m_TextureSettings")!!.int("m_FilterMode"))
                 }
             }

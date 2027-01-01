@@ -396,7 +396,7 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
                             watch.cancel()
                         }
                         val after = graph.engine.appliedState(server).bundles
-                        val done = wanted.filter { key -> after[key]?.let { it.oldHd || it.plainTextures == false } != true }
+                        val done = wanted.filter { key -> after[key]?.let { it.oldHd || it.cutLevels || it.plainTextures == false } != true }
                         files += done.size
                         freed += done.sumOf { key -> before.getValue(key).let { it.outputSize - (after[key]?.outputSize ?: it.originalSize) } }
                         if (!ended.get()) untidy += wanted - done.toSet()

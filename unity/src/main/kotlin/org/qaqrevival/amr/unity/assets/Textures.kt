@@ -49,6 +49,27 @@ object TextureFormat {
         else -> null
     }
 
+    /** Bytes of one level, or null when the format is not known. */
+    fun size(format: Int, width: Int, height: Int): Long? {
+        fun blocks(side: Int, bytes: Int) = ((width + side - 1) / side).toLong() * ((height + side - 1) / side) * bytes
+        return when (format) {
+            ALPHA8, R8 -> blocks(1, 1)
+            ARGB4444, RGB565, RGBA4444 -> blocks(1, 2)
+            RGB24 -> blocks(1, 3)
+            RGBA32, ARGB32, BGRA32 -> blocks(1, 4)
+            DXT1, BC4, ETC_RGB4, ETC2_RGB, ETC2_RGBA1 -> blocks(4, 8)
+            DXT5, BC5, BC7, ETC2_RGBA8 -> blocks(4, 16)
+            else -> blocks(astcBlock(format) ?: return null, 16)
+        }
+    }
+
+    /**
+     * What the game reads of a texture with more than one level: all of them down to a single pixel, whatever
+     * `m_MipCount` says. Where that passes the end of the file the picture stays empty.
+     */
+    fun chain(format: Int, width: Int, height: Int): Long? =
+        (0..31 - maxOf(width, height).countLeadingZeroBits()).sumOf { size(format, maxOf(1, width shr it), maxOf(1, height shr it)) ?: return null }
+
     fun name(format: Int): String = when (format) {
         ALPHA8 -> "Alpha8"
         ARGB4444 -> "ARGB4444"
@@ -100,16 +121,7 @@ class TextureData internal constructor(
     internal val mipSize: Int?
         get() {
             if (width !in 1..8192 || height !in 1..8192) return null
-            fun blocks(side: Int, bytes: Int) = ((width + side - 1) / side).toLong() * ((height + side - 1) / side) * bytes
-            val size = when (format) {
-                TextureFormat.ALPHA8, TextureFormat.R8 -> blocks(1, 1)
-                TextureFormat.ARGB4444, TextureFormat.RGB565, TextureFormat.RGBA4444 -> blocks(1, 2)
-                TextureFormat.RGB24 -> blocks(1, 3)
-                TextureFormat.RGBA32, TextureFormat.ARGB32, TextureFormat.BGRA32 -> blocks(1, 4)
-                TextureFormat.DXT1, TextureFormat.BC4, TextureFormat.ETC_RGB4, TextureFormat.ETC2_RGB, TextureFormat.ETC2_RGBA1 -> blocks(4, 8)
-                TextureFormat.DXT5, TextureFormat.BC5, TextureFormat.BC7, TextureFormat.ETC2_RGBA8 -> blocks(4, 16)
-                else -> blocks(TextureFormat.astcBlock(format) ?: return null, 16)
-            }
+            val size = TextureFormat.size(format, width, height) ?: return null
             return size.toInt().takeIf { size <= region.size }
         }
 

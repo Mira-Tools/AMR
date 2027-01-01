@@ -780,8 +780,13 @@ object BundleMerger {
             return tree to v
         }
 
-        private fun installTexture(id: Long, width: Int, height: Int, format: Int, levels: Int, data: ByteRegion) {
+        private fun installTexture(id: Long, width: Int, height: Int, format: Int, levels: Int, own: ByteRegion) {
             val (tree, v) = texture(id)
+            // The levels that are left out are zeros, which the game reads and never shows.
+            val whole = if (levels > 1) TextureFormat.chain(format, width, height) ?: 0 else 0
+            val data = if (whole <= own.size) own else ByteRegion(ByteArray(Math.toIntExact(whole)).also {
+                System.arraycopy(own.bytes, own.offset, it, 0, own.size)
+            })
             borrowed.remove(id)
             v["m_Width"] = width.toLong()
             v["m_Height"] = height.toLong()

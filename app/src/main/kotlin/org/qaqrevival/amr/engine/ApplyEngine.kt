@@ -389,6 +389,7 @@ class ApplyEngine(
                         preloadAdditions = true,
                         wholeNodes = true,
                         plainTextures = true,
+                        wholeLevels = true,
                     )
                     if (built.enhanced > 0) managed += key
                     note(key)
@@ -462,13 +463,13 @@ class ApplyEngine(
 
     /**
      * Files that work but should be written again: with enlarged pages nobody asked for, made without a model by an
-     * older version or left when enlarging was switched off, and with textures drawn out of place. Must not run beside
-     * an operation that writes game files; what was looked at goes on record.
+     * older version or left when enlarging was switched off, with enlarged pages the game may not show, and with
+     * textures drawn out of place. Must not run beside an operation that writes game files; what was looked at goes on record.
      */
     suspend fun untidy(server: GameServer, chosen: List<LibraryMod>): Set<String> = withContext(Dispatchers.IO) {
         val policy = qualityProvider()
         val state = applied.load(server)
-        val large = state.bundles.filter { (key, record) -> record.oldHd || record.enhancedPages > 0 && !policy.permits(key) }.keys
+        val large = state.bundles.filter { (key, record) -> record.oldHd || record.cutLevels || record.enhancedPages > 0 && !policy.permits(key) }.keys
         val byLayer = chosen.associateBy { it.layerKey }
         val verdicts = survey(state.bundles.entries.filter { (key, record) -> record.plainTextures == null && key !in large }, ::AstcFiles) { files, _, record ->
             val layers = record.layers.map { byLayer[it] ?: return@survey null }
