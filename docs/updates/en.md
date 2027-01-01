@@ -1,5 +1,9 @@
 # AMR Recent updates
 
+## v1.2.6
+
+- **Fixed** Some MOD illustrations could stay empty with AI upscaling on. Affected files are corrected automatically after the update, without enlarging them again.
+
 ## v1.2.5
 
 - **New** AI upscaling for MOD textures, off by default. Turn it on for everything in Settings, or for single operators and parts.
@@ -34,9 +38,3 @@
 - **Improved** Operator lists and search results now sort by MOD count and visits.
 - **Improved** Animated previews load by page and show full detail when you zoom in.
 - **Fixed** AMR now uses the new file when the game replaces a resource.
-
-## v1.2.1
-
-- **Improved** MODs stay in your library but remain disabled while their game files are missing.
-- **Improved** Batch imports and applying MODs use less memory.
-- **Improved** AMR starts faster and reopens previews more quickly.

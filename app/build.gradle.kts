@@ -79,7 +79,7 @@ android {
         ndk { abiFilters += "arm64-v8a" }
         targetSdk = 37
         versionCode = gitCommitCount
-        versionName = "1.2.5"
+        versionName = "1.2.6"
         buildConfigField("String", "SOURCE_COMMIT", "\"$gitShortHash\"")
         buildConfigField("String", "REPOSITORY", "\"Mira-Tools/AMR\"")
         buildConfigField("String", "HD_MODELS", "\"$modelsHash\"")
