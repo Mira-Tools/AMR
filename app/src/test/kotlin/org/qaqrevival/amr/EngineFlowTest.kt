@@ -315,7 +315,7 @@ class EngineFlowTest {
             md5 = Hashes.md5(modBytes), platform = 13, delta = listOf(obj.pathId), comparisonVersion = 2)
         library.add(ModInfo("m", "test", file = file, parts = listOf(part)), modBytes)
         library.choose(listOf("m"))
-        var policy = ArtworkQuality()
+        var policy = ArtworkQuality(enabled = true)
         var models = listOf("quality-1", "fast-1")
         var free = 100L shl 30
         val pages = HdStore(File(tmp, "hd"), { models }, { 1L shl 30 })
@@ -371,7 +371,17 @@ class EngineFlowTest {
         policy = policy.with(QualityScope(), false)
         engine.sync(session(), library.chosen())
         assertArrayEquals(plain, game.readBytes())
-        policy = ArtworkQuality()
+        // With everything off the part alone can be on: the other half of the file, again without computing anything.
+        val rest = jobs.size - run {
+            policy = ArtworkQuality().with(one, true)
+            engine.sync(session(), library.chosen())
+            saved().enhancedPages
+        }
+        assertTrue(rest in 1 until jobs.size)
+        policy = ArtworkQuality(enabled = true).with(one, false)
+        engine.sync(session(), library.chosen())
+        assertEquals(rest, saved().enhancedPages)
+        policy = ArtworkQuality(enabled = true)
         engine.sync(session(), library.chosen())
         assertArrayEquals(enlarged, game.readBytes())
         assertEquals(count, model.pages)
@@ -383,11 +393,13 @@ class EngineFlowTest {
         assertEquals(jobs.size, compute().size)
         place()
         assertTrue(engine.hdOutdated(session()).isEmpty())
-        // What an older version of the app enlarged is found and made again.
+        // What an older version of the app enlarged without a model is thrown out, not made again from there.
         record.save(GameServer.OFFICIAL, record.load(GameServer.OFFICIAL).let { it.copy(bundles = mapOf(path to saved().copy(enhancementVersion = 2, hdModel = null))) })
-        assertEquals(listOf(path), engine.hdOutdated(session()))
+        assertTrue(engine.hdOutdated(session()).isEmpty())
+        assertEquals(setOf(path), engine.unwantedHd(GameServer.OFFICIAL))
         assertFalse(engine.check(session(), library.chosen()).needsRepair)
         place()
+        assertTrue(engine.unwantedHd(GameServer.OFFICIAL).isEmpty())
 
         // On a full phone the Mod still goes in, without the pages.
         free = 300L shl 20

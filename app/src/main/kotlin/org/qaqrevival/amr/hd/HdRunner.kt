@@ -15,6 +15,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.qaqrevival.amr.core.AppJson
 import org.qaqrevival.amr.core.readDurably
 import org.qaqrevival.amr.core.writeDurably
@@ -41,7 +42,7 @@ class HdRunner(
 
     /** Pages of the other model are shown until the wanted one has made its own. */
     val store by lazy {
-        HdStore(root, { if (available) (listOf(host.mode) + (HdMode.entries - host.mode)).map(::id) else emptyList() }, { cacheGb().toLong() shl 30 })
+        HdStore(root, { if (available) (listOf(host.mode) + (HdMode.entries - host.mode)).map(::id) else emptyList() }, { cacheGb().let { if (it <= 0) Long.MAX_VALUE else it.toLong() shl 30 } })
     }
 
     private val queue = MutableStateFlow(file.readDurably { AppJson.decodeFromString(HdQueueState.serializer(), it.readBytes().decodeToString()) } ?: HdQueueState())
@@ -61,6 +62,8 @@ class HdRunner(
     private val viewers = AtomicInteger()
     private val turns = AtomicInteger()
     @Volatile private var playing = false
+    /** Until when the game counts as running though it cannot be seen yet. */
+    @Volatile private var leaving = 0L
     /** The other process cannot be reached; what it was asked for waits. */
     @Volatile private var unreachable = false
     /** Files with pages that cannot be made, by model. Nobody looks at them again by itself while the app runs. */
@@ -119,15 +122,15 @@ class HdRunner(
         if (waits.any { it }) host.schedule(charger = true, anew = !active)
     }
 
-    /** Picks up what an earlier run left, what an older version wrote, and pages that wait for the game to close. */
+    /** Picks up what an earlier run left, what another model made, and pages that wait for the game to close. */
     suspend fun resume() {
-        if (!available || stopped || !host.wanted()) return
+        if (!available || stopped || unwanted()) return
         val server = host.reach()
         suspend fun fresh(used: Boolean) = host.outdated(used).filter { key ->
             settledKey(key) !in settled && queue.value.let { it.server != server || key !in it.files && key !in it.ready }
         }
         val used = fresh(used = true)
-        // Of the game's own files an older version may have left thousands.
+        // Of the game's own files there can be thousands.
         val own = fresh(used = false)
         enqueue(used)
         enqueue(own, charging = true)
@@ -144,7 +147,28 @@ class HdRunner(
         host.cancel()
     }
 
-    /** Lets the queue go on after [stop], once enlarging is switched on again. Pages that failed get another chance. */
+    /** Enlarging is switched off, or its pages were deleted: there is nothing left to put into the game either. */
+    fun forget() {
+        stop()
+        dropReady()
+    }
+
+    /** Something was switched off: only files that are still [wanted] stay in line, be it to compute or to write. */
+    fun prune(wanted: (String) -> Boolean) {
+        val state = queue.value
+        if (state.files.keys.none(wanted) && state.ready.none(wanted)) return forget()
+        stops.incrementAndGet()
+        change { it.copy(files = it.files.filterKeys(wanted), ready = it.ready.filterTo(LinkedHashSet(), wanted)) }
+        if (viewers.get() == 0) engine.stop()
+    }
+
+    /** The pages were deleted. Files that still want some are found again by [resume]. */
+    fun dropReady() {
+        keepFrom = Long.MAX_VALUE
+        change { it.copy(ready = emptySet()) }
+    }
+
+    /** Lets the queue go on after [stop] or [forget], once enlarging is switched on again. Pages that failed get another chance. */
     fun allow() {
         stopped = false
         settled.clear()
@@ -153,9 +177,30 @@ class HdRunner(
 
     // ---- computing -------------------------------------------------------------------------
 
+    private suspend fun gameOn() = leaving - System.nanoTime() > 0 || host.playing()
+
+    /**
+     * Ends the computing and gives its memory back before the game starts. Noticing a game that runs takes seconds,
+     * and those are the ones in which it needs the graphics chip and the memory most. The queue stays for later.
+     */
+    suspend fun makeWay() {
+        if (!available) return
+        leaving = System.nanoTime() + LEAVING
+        playing = true
+        engine.stop()
+        withTimeoutOrNull(LONGEST) { working.withLock { engine.close() } }
+    }
+
+    /** Ends what was planned while enlarging was switched on, or on by default. */
+    private suspend fun unwanted(): Boolean {
+        if (host.wanted()) return false
+        if (queue.value.let { it.files.isNotEmpty() || it.ready.isNotEmpty() }) forget()
+        return true
+    }
+
     /** The game has the phone to itself. Tells the caller to come back later when there is something to do by then. */
     suspend fun yields(): Boolean {
-        playing = host.playing()
+        playing = gameOn()
         if (!playing) return false
         _status.update { it.copy(hold = HdHold.GAME) }
         val state = queue.value
@@ -198,6 +243,7 @@ class HdRunner(
         }
         while (true) {
             currentCoroutineContext().ensureActive()
+            if (unwanted()) return end(null)
             if (yields()) return end(HdHold.GAME)
             val plugged = host.charging()
             val key = next(plugged)
@@ -296,7 +342,7 @@ class HdRunner(
                 host.error("HD · ${job.color.width}×${job.color.height}", e)
                 if (e is HdProcessDied) {
                     // A game that starts takes the memory, which is not the page's fault.
-                    playing = host.playing()
+                    playing = gameOn()
                     if (playing) return false
                     // The system may have needed it otherwise. A driver that falls over one page falls over it again.
                     if (!died) { died = true; continue }
@@ -378,7 +424,7 @@ class HdRunner(
     private suspend fun watch() {
         var resting = false
         while (true) {
-            playing = host.playing()
+            playing = gameOn()
             if (playing && viewers.get() == 0) engine.stop()
             val hot = host.hot(resting)
             if (hot != resting) {
@@ -393,5 +439,8 @@ class HdRunner(
     private companion object {
         const val BATCH = 8
         const val SPACE = 1L shl 30
+        const val LEAVING = 20_000_000_000L
+        /** A piece of a page is not left half done; the game does not wait for more than that. */
+        const val LONGEST = 4000L
     }
 }

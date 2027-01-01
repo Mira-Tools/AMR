@@ -550,7 +550,10 @@ class GraphController(private val graph: AppGraph) : AmrController {
         }
     }
     override suspend fun hdCacheSize(): Long = withContext(Dispatchers.IO) { graph.hd.store.size() }
-    override suspend fun clearHdCache() = withContext(Dispatchers.IO) { graph.hd.store.clear() }
+    override suspend fun clearHdCache() = withContext(Dispatchers.IO) {
+        graph.hd.store.clear()
+        graph.hd.dropReady()
+    }
     override suspend fun hdEstimate(scope: HdScope): Result<HdEstimate> = runCatching {
         val (files, size) = graph.operations.hdFiles(scope)
         withContext(Dispatchers.IO) {

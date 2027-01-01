@@ -815,13 +815,13 @@ object BundleMerger {
             if (sf.targetPlatform != 13) return emptyList()
             val layout = Pages(sf, baseResources)
             // A part the game no longer has cannot be told apart from the others any more.
-            val blocked = if (excludedParts.isEmpty()) emptySet() else {
-                val spans = parts?.objects ?: return emptyList()
-                excludedParts.flatMapTo(hashSetOf()) { spans[it].orEmpty() }
+            val left: (Long) -> Boolean = if (excludedParts.isEmpty()) { _ -> false } else {
+                val known = parts ?: return emptyList()
+                known.keeper(if ("*" in excludedParts) excludedParts else excludedParts.intersect(known.objects.keys)) ?: return emptyList()
             }
             val waiting = ArrayList<HdJob>()
             for (page in layout.entries.values.sortedByDescending { it.ids.any(touched::contains) }) {
-                if (!page.scalable || page.mask in layout.shared || page.ids.any { it in blocked }) continue
+                if (!page.scalable || page.mask in layout.shared || page.ids.any(left)) continue
                 val source = source(page) ?: continue
                 val job = page.enlargement(source) ?: continue
                 val packed = ready.lookup(job)

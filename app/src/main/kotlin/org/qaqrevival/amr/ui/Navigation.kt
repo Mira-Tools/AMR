@@ -31,6 +31,8 @@ sealed interface Route : NavKey {
     /** @param target a [org.qaqrevival.amr.viewer.ViewerTarget]. */
     @Serializable data class Viewer(val target: String) : Route
     @Serializable data object Hd : Route
+    /** What was switched to HD by itself. */
+    @Serializable data object HdOwn : Route
     @Serializable data object Applied : Route
     @Serializable data object Imports : Route
     @Serializable data object Logs : Route

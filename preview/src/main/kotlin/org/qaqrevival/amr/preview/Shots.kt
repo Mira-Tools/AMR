@@ -408,6 +408,10 @@ object Shots {
             pagerSample.checkHeight("tab-end")
         },
         Shot("hd", routes = listOf(Route.Hd)),
+        Shot("hd-own", routes = listOf(Route.HdOwn), prepare = { it.ownHd() }),
+        Shot("hd-own-empty", routes = listOf(Route.HdOwn)),
+        Shot("hd-own-part", routes = listOf(Route.Part("chararts/char_002_amiya.ab", "battle:char_002_amiya")), prepare = { it.ownHd() }),
+        Shot("settings-hd-off", tab = MainTab.SETTINGS, prepare = { it.ownHd() }),
         Shot("hd-running", routes = listOf(Route.Hd), prepare = { it.hd.value = it.sampleHd }),
         Shot("hd-hold", routes = listOf(Route.Hd), prepare = { it.hd.value = it.sampleHd.copy(running = false, hold = org.qaqrevival.amr.hd.HdHold.CHARGING, secondsLeft = null, pages = 0) }),
         Shot("hd-scope", routes = listOf(Route.Hd)) {

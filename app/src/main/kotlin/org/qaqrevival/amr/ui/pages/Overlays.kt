@@ -430,7 +430,7 @@ internal fun ProgressDialog(show: Boolean, progress: OperationProgress?, onHide:
             }
             Spacer(Modifier.height(12.dp))
             Text(
-                stringResource(if (checking) R.string.check_read_only else R.string.progress_hide_hint),
+                stringResource(if (progress?.yields == true) R.string.tidy_hd_hint else if (checking) R.string.check_read_only else R.string.progress_hide_hint),
                 style = MiuixTheme.textStyles.footnote1,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 textAlign = TextAlign.Center,

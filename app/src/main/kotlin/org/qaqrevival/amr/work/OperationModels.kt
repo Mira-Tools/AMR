@@ -4,10 +4,11 @@ package org.qaqrevival.amr.work
  * @param detailed long work (an import) that gets a dialog of its own, which can be put away
  *   while the work goes on.
  * @param canStop the user can end it; [stopping] once that was asked for.
+ * @param yields it makes way for anything else that is started, and goes on afterwards.
  */
 data class OperationProgress(
     val title: String, val step: String = "", val done: Int = 0, val total: Int = 0, val detailed: Boolean = false,
-    val canStop: Boolean = false, val stopping: Boolean = false,
+    val canStop: Boolean = false, val stopping: Boolean = false, val yields: Boolean = false,
 ) {
     val fraction: Float get() = if (total <= 0) 0f else (done.toFloat() / total).coerceIn(0f, 1f)
     val percent: Int get() = (fraction * 100).toInt()

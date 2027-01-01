@@ -299,7 +299,6 @@ internal fun TextureQualityAction(
     val applied by amr.applied.collectAsState()
     val scope = QualityScope(logical = logical, part = part)
     val policy = settings.quality
-    val parent = policy.parentEnabled(scope)
     val record = applied.bundles[logical.lowercase()]
     Section {
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
@@ -308,8 +307,7 @@ internal fun TextureQualityAction(
                 Text(stringResource(if (part == null) R.string.quality_bundle else R.string.quality_part), style = MiuixTheme.textStyles.body1)
                 val hint = when {
                     !active -> stringResource(R.string.quality_preview_only)
-                    !policy.enabled -> stringResource(R.string.quality_master_off)
-                    !parent -> stringResource(R.string.quality_parent_off)
+                    qualityHint(policy, scope) != null -> stringResource(checkNotNull(qualityHint(policy, scope)))
                     part == null -> stringResource(ContentTypes.label(ContentTypes.classify(logical)))
                     else -> stringResource(R.string.quality_shared)
                 }
@@ -325,6 +323,14 @@ internal fun TextureQualityAction(
     }
 }
 
+/** Why [scope] is as it is when that is not plain from the levels above. It can be switched on by itself at any time. */
+private fun qualityHint(policy: ArtworkQuality, scope: QualityScope): Int? = when {
+    policy.ownOn(scope) -> R.string.quality_own
+    !policy.heldOff(scope) -> null
+    policy.enabled -> R.string.quality_parent_off
+    else -> R.string.quality_master_off
+}
+
 /** A scope switch changes the setting. The round HD action always opens a comparison. */
 @Composable
 internal fun QualityToggle(scope: QualityScope, label: String) {
@@ -332,17 +338,14 @@ internal fun QualityToggle(scope: QualityScope, label: String) {
     val settings by amr.settings.collectAsState()
     val busy by amr.progress.collectAsState()
     val policy = settings.quality
-    val allowed = policy.parentEnabled(scope)
     val checked = policy.active(scope)
     val scheme = MiuixTheme.colorScheme
     val tint = when {
-        !allowed -> scheme.disabledOnSurface
         checked -> AmrColors.Success
         else -> scheme.onSurfaceVariantSummary
     }
     val state = when {
-        !policy.enabled -> stringResource(R.string.quality_master_off)
-        !allowed -> stringResource(R.string.quality_parent_off)
+        qualityHint(policy, scope) != null -> stringResource(checkNotNull(qualityHint(policy, scope)))
         scope.operators.isNotEmpty() -> stringResource(R.string.quality_operator_hint)
         scope.part != null -> stringResource(R.string.quality_shared)
         else -> ""
@@ -351,7 +354,7 @@ internal fun QualityToggle(scope: QualityScope, label: String) {
     val interaction = remember { MutableInteractionSource() }
     val progress by animateFloatAsState(if (checked) 1f else 0f, label = "HD")
     Box(Modifier.heightIn(min = 48.dp).semantics { contentDescription = description }
-        .toggleable(checked, interactionSource = interaction, indication = null, enabled = busy == null && allowed,
+        .toggleable(checked, interactionSource = interaction, indication = null, enabled = busy == null,
             role = Role.Switch, onValueChange = { amr.setTextureQuality(scope, it) }),
         contentAlignment = Alignment.Center) {
         Row(Modifier.clip(CircleShape).background(tint.copy(alpha = if (checked) .11f else .08f))
@@ -403,8 +406,8 @@ private fun ViewerQualityMenu(sources: Set<String>) {
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Column(Modifier.weight(1f)) {
                         Text(name, style = MiuixTheme.textStyles.body1, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        if (!policy.parentEnabled(scope)) {
-                            Text(stringResource(if (policy.enabled) R.string.quality_parent_off else R.string.quality_master_off),
+                        qualityHint(policy, scope)?.let { hint ->
+                            Text(stringResource(hint),
                                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary, style = MiuixTheme.textStyles.footnote1)
                         }
                     }

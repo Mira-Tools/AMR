@@ -128,8 +128,8 @@ class ApplyEngine(
         val fs = session.fs
         val state = applied.load(server)
         val policy = qualityProvider()
-        val managed = state.qualityPaths.toMutableSet()
-        if (clearQuality) managed.clear() else state.bundles.filterValues { it.enhancedPages > 0 }.keys.forEach { managed += it }
+        val managed = state.artwork.toMutableSet()
+        if (clearQuality) managed.clear() else state.bundles.filterValues { it.enhancedPages > 0 && !it.oldHd }.keys.forEach { managed += it }
         // A client/resource update needs a full reconciliation. Ordinary switches only touch
         // their own files, including every version in use that shares any of those files.
         // A one-bundle quality action must not reapply unrelated MODs, even if a
@@ -162,7 +162,9 @@ class ApplyEngine(
 
         // A stranger no record and no mod accounts for is left from a run that was cut short.
         val leftovers = strangers.keys.filter { it !in records && it !in desired && it !in returned }
+        // A file the game can crash on does not wait behind hundreds of others.
         val candidates = (records.keys + desired.keys + leftovers + quality.keys).filter { selected == null || it in selected }
+            .sortedBy { records[it]?.wholeNodes != false }
         fun wantsEnhancement(key: String, layers: List<LibraryMod>) = !clearQuality && policy.permits(key) &&
             (ArtworkQuality.supports(key) || layers.isNotEmpty() && ArtworkQuality.supportsMod(key)) &&
             layers.all { it.file.kind == FileKind.BUNDLE } &&
@@ -171,14 +173,17 @@ class ApplyEngine(
         /** Puts a finished file on record before the next one is touched. */
         fun note(key: String) = applied.note(server, key, records[key], returned[key], key in managed)
 
+        /** In effect as it is. Its old pages go when [unwantedHd] has its turn, not in the middle of something else. */
+        fun clearedLater(key: String, record: AppliedBundle) = record.oldHd && !clearQuality && key !in quality
+
         fun matches(key: String, record: AppliedBundle, layers: List<LibraryMod>, hd: Boolean, excluded: Set<String>) =
-            (layers.isNotEmpty() || hd) && key !in force && record.layers == layers.map { it.layerKey } &&
-                record.matchesSpineVersion() && record.wholeNodes != false && layers.all { record.matchesPreloads(it) } && record.matchesQuality(hd, excluded) &&
+            (layers.isNotEmpty() || hd || clearedLater(key, record)) && key !in force && record.layers == layers.map { it.layerKey } &&
+                record.matchesSpineVersion() && record.wholeNodes != false && layers.all { record.matchesPreloads(it) } && (record.matchesQuality(hd, excluded) || clearedLater(key, record)) &&
                 layers.none { needsComparison(it.file, session.index.versionId) }
 
         fun keepUnchanged(key: String, record: AppliedBundle) {
             listChanges[key] = record.outputMd5 to record.outputSize
-            if (record.hdWaiting > 0) hdWaiting += key
+            if (record.hdWaiting > 0 && policy.permits(key)) hdWaiting += key
             unchanged++
         }
 
@@ -267,7 +272,7 @@ class ApplyEngine(
                     // Not the game's own file, and not an original this app put back there.
                     val foreign = strangers[key]?.path == path && key !in returned
 
-                    if (layers.isEmpty() && !enhance) {
+                    if (layers.isEmpty() && !enhance && !(record != null && intact && matches(key, record, layers, false, excluded))) {
                         if (record != null && intact) {
                             restore(session, info, record, listChanges, returned)
                             restored += display
@@ -432,6 +437,7 @@ class ApplyEngine(
                     checkedAt = System.currentTimeMillis(),
                     returned = returned,
                     qualityPaths = managed,
+                    qualityVersion = HD_VERSION,
                 ),
             )
         }
@@ -447,11 +453,16 @@ class ApplyEngine(
 
     /** Pages that are not ready yet are no reason to touch a file: it is in effect without them. */
     private fun AppliedBundle.matchesQuality(enabled: Boolean, excluded: Set<String>) =
-        if (enabled) enhancementVersion >= 2 && excludedParts == excluded else enhancedPages == 0
+        if (enabled) enhancementVersion == HD_VERSION && excludedParts == excluded else enhancedPages == 0
 
-    /** Written by an older version, with another model, or before all of its pages were ready. */
-    private fun AppliedBundle.wantsNewPages() =
-        enhancementVersion > 0 && (enhancementVersion < HD_VERSION || hdModel != hdModel() || hdWaiting > 0)
+    /** Written with another model, or before all of its pages were ready. */
+    private fun AppliedBundle.wantsNewPages() = enhancementVersion == HD_VERSION && (hdModel != hdModel() || hdWaiting > 0)
+
+    /** Files with enlarged pages nobody asked for: made without a model by an older version, or left when enlarging was switched off. */
+    suspend fun unwantedHd(server: GameServer): Set<String> = withContext(Dispatchers.IO) {
+        val policy = qualityProvider()
+        applied.load(server).bundles.filter { (key, record) -> record.oldHd || record.enhancedPages > 0 && !policy.permits(key) }.keys
+    }
 
     /** Whether building [key] again would put more enlarged pages in it, with [missing] of them still not there. */
     fun hdGain(session: GameSession, key: String, missing: Int): Boolean {
@@ -522,7 +533,8 @@ class ApplyEngine(
             val wantsHd = mod.file.kind == FileKind.BUNDLE && ArtworkQuality.supportsMod(logical) && policy.permits(logical)
             session.index.resolve(logical) != null &&
                 (record == null || record.logical in overwrittenKeys || mod.layerKey !in record.layers ||
-                    !record.matchesSpineVersion() || record.wholeNodes == false || !record.matchesPreloads(mod) || !record.matchesQuality(wantsHd, policy.excluded(logical)))
+                    !record.matchesSpineVersion() || record.wholeNodes == false || !record.matchesPreloads(mod) ||
+                    !record.oldHd && !record.matchesQuality(wantsHd, policy.excluded(logical)))
         }.map { it.id }
         val absent = chosen.filter { mod -> mod.file.logical?.let { session.index.resolve(it) == null } == true }.map { it.id }
         UpdateReport(
@@ -938,8 +950,6 @@ class ApplyEngine(
     }
 
     companion object {
-        /** Raised when enlarged pages have to be made again whatever their model. */
-        private const val HD_VERSION = 3
         private const val WRITE_RESERVE = 32L * 1024 * 1024
         private const val HD_RESERVE = 512L * 1024 * 1024
     }

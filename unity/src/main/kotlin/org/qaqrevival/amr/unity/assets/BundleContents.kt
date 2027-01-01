@@ -144,9 +144,8 @@ class BundleContents private constructor(
     fun excludedTextureIds(parts: Set<String>): Set<Long>? {
         if (parts.isEmpty()) return emptySet()
         val file = files.singleOrNull() ?: return null
-        val spans = org.qaqrevival.amr.unity.merge.BundleParts.read(file)?.objects ?: return null
-        if (!spans.keys.containsAll(parts)) return null
-        return parts.flatMapTo(hashSetOf()) { spans.getValue(it) }
+        val left = org.qaqrevival.amr.unity.merge.BundleParts.read(file)?.keeper(parts) ?: return null
+        return file.objects.mapNotNullTo(hashSetOf()) { obj -> obj.pathId.takeIf(left) }
     }
 
     /** Only a redirect-only skin needs another file. The target is a prefab

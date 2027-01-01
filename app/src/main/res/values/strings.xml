@@ -357,6 +357,9 @@
     <string name="check_read_only">This check only reads the game files. You can hide it and follow progress on Home.</string>
     <string name="home_selection_changes">Files to sync after selection changes · %1$d</string>
     <string name="op_repair">Repair mods</string>
+    <string name="op_tidy_hd">Clearing old HD textures</string>
+    <string name="tidy_hd_done">%1$d files restored, %2$s freed</string>
+    <string name="tidy_hd_hint">Puts the original artwork back. Mods stay on, and you can keep using AMR or start the game.</string>
     <string name="op_restore_all">Restore all game files</string>
     <string name="op_delete">Delete mods</string>
     <string name="op_import">Import mods</string>
@@ -488,8 +491,8 @@
         <item quantity="other">%1$d MODs in use need to be applied again</item>
     </plurals>
     <plurals name="home_crashing">
-        <item quantity="one">%1$d game file written by an older AMR mixes old and new data: the game can crash, or the MOD not show. Repair it before you play.</item>
-        <item quantity="other">%1$d game files written by an older AMR mix old and new data: the game can crash, or the MODs not show. Repair them before you play.</item>
+        <item quantity="one">%1$d file written by an older AMR has conflicts. Repair it before you play.</item>
+        <item quantity="other">%1$d files written by an older AMR have conflicts. Repair them before you play.</item>
     </plurals>
     <plurals name="home_overwritten">
         <item quantity="one">%1$d file differs from the last applied copy</item>
@@ -810,15 +813,24 @@
     <string name="quality_short">HD</string>
     <string name="quality_bundle">Bundle HD</string>
     <string name="quality_part">Part HD</string>
-    <string name="quality_parent_off">Disabled for this operator or bundle</string>
-    <string name="quality_master_off">HD is off in settings</string>
+    <string name="quality_parent_off">Off for the operator or bundle. Can be turned on here</string>
+    <string name="quality_own">Turned on individually</string>
+    <string name="hd_own_title">Individual HD</string>
+    <string name="hd_own_summary">Not affected by the master switch</string>
+    <string name="hd_own_empty">Nothing here yet</string>
+    <string name="hd_own_empty_hint">Turn HD on from an operator or part page.</string>
+    <string name="hd_own_operators">Operators</string>
+    <string name="hd_own_parts">Parts</string>
+    <string name="hd_own_hint">Turned off here, they follow the master switch.</string>
+    <string name="hd_cache_unlimited">No limit</string>
+    <string name="quality_master_off">Master switch is off. Can be turned on here</string>
     <string name="quality_preview_only">Preview only. Keeps the mod off.</string>
     <string name="quality_shared">Original and all mods</string>
     <string name="quality_operator">HD for this operator</string>
     <string name="quality_operator_hint">All forms and outfits. Individually disabled parts stay off.</string>
     <string name="quality_group">Artwork quality</string>
     <string name="quality_master">HD for all mods</string>
-    <string name="quality_master_hint">Draws the artwork of mods in use at up to twice its size, in the background. Turning it off and on keeps operator and part exclusions.</string>
+    <string name="quality_master_hint">AI upscaling for mods in use. Takes a while.</string>
     <string name="quality_all">Enlarge more artwork</string>
     <string name="compare_reference">Reference</string>
     <string name="compare_before">Before</string>

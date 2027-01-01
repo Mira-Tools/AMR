@@ -8,6 +8,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -46,6 +47,8 @@ import org.qaqrevival.amr.library.PartRef
 import org.qaqrevival.amr.library.ImportSource
 import org.qaqrevival.amr.library.LibrarySpaceException
 import org.qaqrevival.amr.privileged.RemoteEntry
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Runs every operation that touches files, one at a time, and reports progress to the UI
@@ -137,7 +140,12 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
         return alone(title, detailed, stopper, block)
     }
 
-    private suspend fun <T> alone(title: String, detailed: Boolean, stopper: Stopper? = null, block: suspend (Progress) -> T): T = mutex.withLock {
+    private suspend fun <T> turn(block: suspend () -> T): T {
+        tidying?.set(true)
+        return mutex.withLock { block() }
+    }
+
+    private suspend fun <T> alone(title: String, detailed: Boolean, stopper: Stopper? = null, block: suspend (Progress) -> T): T = turn {
         fun shown(progress: OperationProgress) = progress.copy(canStop = stopper != null, stopping = stopper?.requested == true)
         this.stopper = stopper
         _progress.value = shown(OperationProgress(title, detailed = detailed))
@@ -252,7 +260,7 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
     }
 
     /** Deletes the originals nothing in use needs; returns the bytes freed. Between operations: one that is writing has saved originals it has not noted yet. */
-    suspend fun clearBackups(): Long = mutex.withLock {
+    suspend fun clearBackups(): Long = turn {
         val server = graph.games.selectedServer()
         graph.backups.prune(server, graph.engine.appliedState(server).bundles.values.mapTo(HashSet()) { it.originalMd5 }, 0)
     }
@@ -346,6 +354,67 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
         }
     }
 
+    /** Set while [tidyHd] writes: true has it end after the file it is at. */
+    @Volatile private var tidying: AtomicBoolean? = null
+    /** Files it could not rid of their pages; they are not tried again by themselves while the app runs. */
+    private val untidy = ConcurrentHashMap.newKeySet<String>()
+    /** Until when the game is about to start though it cannot be seen yet. */
+    @Volatile private var departure = 0L
+    private suspend fun gameSoon() = departure - System.nanoTime() > 0 || gameRunning(ask = false)
+
+    /**
+     * Gives files back the artwork they came with where older versions had enlarged it without a model: that took a
+     * lot of space and brought nothing. It can be hundreds of files, so it runs by itself beside everything else,
+     * makes way for whatever is started, the game above all, and goes on afterwards.
+     */
+    private suspend fun tidyHd() {
+        val title = t(R.string.op_tidy_hd)
+        var files = 0
+        var freed = 0L
+        while (true) {
+            val server = graph.games.savedServer()
+            // What a game update did is settled first, and that is the player's to start.
+            if (_update.value.let { it == null || it.versionChanged || it.apkChanged } || gameSoon()) break
+            val ended = AtomicBoolean()
+            val went = mutex.withLock {
+                val wanted = graph.engine.unwantedHd(server) - untidy
+                if (wanted.isEmpty()) return@withLock null
+                val session = graph.games.session(askPermission = false)
+                if (session.server != server) return@withLock null
+                tidying = ended
+                _checking.value = OperationProgress(title, yields = true)
+                try {
+                    coroutineScope {
+                        val watch = launch { while (true) { if (gameSoon()) ended.set(true); delay(1000) } }
+                        val before = graph.engine.appliedState(server).bundles
+                        val report = try {
+                            graph.log.measure(title) {
+                                graph.engine.sync(session, graph.library.chosen(), force = wanted, targets = wanted, stopRequested = ended::get,
+                                    progress = OperationReporter(title) { _checking.value = it.copy(yields = true) })
+                            }
+                        } finally {
+                            watch.cancel()
+                        }
+                        val after = graph.engine.appliedState(server).bundles
+                        val done = wanted.filter { key -> after[key]?.let { it.oldHd || it.outputMd5 == before[key]?.outputMd5 } != true }
+                        files += done.size
+                        freed += done.sumOf { key -> before.getValue(key).let { it.outputSize - (after[key]?.outputSize ?: it.originalSize) } }
+                        if (!ended.get()) untidy += wanted - done.toSet()
+                        graph.hd.enqueue(report.hdWaiting)
+                        _update.value = graph.engine.check(session, graph.library.chosen())
+                    }
+                } finally {
+                    tidying = null
+                    _checking.value = null
+                    graph.games.invalidate()
+                }
+            }
+            if (went == null || !ended.get()) break
+            // Whoever wanted the turn has it now, and this stands in line again.
+        }
+        if (files > 0) emit(OperationResult(title, t(R.string.tidy_hd_done, files, formatBytes(freed.coerceAtLeast(0))), true))
+    }
+
     fun checkForUpdates() {
         if (busy) return
         scope.launch {
@@ -356,6 +425,7 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
                 if (graph.importer.unsettled(session).isNotEmpty() && !busy) exclusive(t(R.string.op_import)) { settle(session, it) }
                 checkWhenIdle(session)
                 rotateDue()
+                tidyHd()
                 graph.hd.resume()
             }.onFailure {
                 if (it is CancellationException) throw it
@@ -395,7 +465,7 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
     /** Called by the worker: run [repairNow] under the shared lock. Only when it was [asked] for may it close the game. */
     suspend fun repairExclusive(asked: Boolean, progress: (OperationProgress) -> Unit): SyncReport {
         awaitLibrary()
-        return mutex.withLock {
+        return turn {
             val title = t(R.string.op_repair)
             val close = asked && graph.settings.current.whileRunning == WhileRunning.CLOSE
             val stopper = Stopper().also { this.stopper = it }
@@ -433,7 +503,7 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
             val title = t(if (enabled) R.string.quality_on else R.string.quality_off)
             // The switch itself and the previews do not wait for a game that runs.
             graph.settings.setQuality(choice, enabled)
-            if (choice.global) if (enabled) graph.hd.allow() else graph.hd.stop()
+            if (enabled) graph.hd.allow() else graph.hd.prune(graph.settings.readQuality()::permits)
             val stopper = Stopper()
             runCatching {
                 writing(title, detailed = choice.logical == null, stopper = stopper) { progress, close ->
@@ -442,8 +512,9 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
                     val previous = graph.engine.appliedState(session.server)
                     val mods = graph.library.chosen()
                     val keys = linkedSetOf<String>()
-                    keys += previous.qualityPaths
-                    keys += previous.bundles.keys
+                    keys += previous.artwork
+                    // The game's own files an older version enlarged are to be as they came, not enlarged again.
+                    keys += previous.bundles.filterValues { it.layers.isNotEmpty() || !it.oldHd }.keys
                     for (mod in mods) if (mod.info.file.kind == org.qaqrevival.amr.library.FileKind.BUNDLE)
                         mod.info.file.logical?.lowercase()?.let(keys::add)
                     if (enabled && choice.operators.isNotEmpty()) keys += originals(session, policy, choice::matches)
@@ -478,7 +549,7 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
         val session = graph.games.session()
         val policy = graph.settings.readQuality()
         val chosen = graph.library.chosen().filter { it.info.file.kind == org.qaqrevival.amr.library.FileKind.BUNDLE }.mapNotNull { it.info.file.logical?.lowercase() }
-        val used = (chosen + graph.engine.appliedState(session.server).qualityPaths).filter { ArtworkQuality.supportsMod(it) && policy.permits(it) }
+        val used = (chosen + graph.engine.appliedState(session.server).artwork).filter { ArtworkQuality.supportsMod(it) && policy.permits(it) }
         fun of(operators: Set<String>) = QualityScope(operators = operators).let { originals(session, policy, it::matches) }
         val more = when (which) {
             HdScope.USED -> emptyList()
@@ -811,6 +882,7 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
                 context.startActivity(intent)
                 return@launch
             }
+            departure = System.nanoTime() + 20_000_000_000L
             rotate(RotateAt.LAUNCH)
             // A version may already be shown as selected while its game write is
             // still coalescing. Let that write finish before starting the game.
@@ -819,7 +891,7 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
             // Make sure what is in use is in place first when access is available without prompting.
             val report = runCatching {
                 val session = graph.games.session(askPermission = false)
-                mutex.withLock {
+                turn {
                     graph.engine.check(session, graph.library.chosen()).also { _update.value = it }
                 }
             }.getOrNull()
@@ -839,6 +911,9 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
                     }.onFailure { graph.log.warn("Repair before launch · ${it.message}", "Check") }
                 }
             }
+            // What was written above took its time.
+            departure = System.nanoTime() + 20_000_000_000L
+            graph.hd.makeWay()
             context.startActivity(intent)
         }
     }

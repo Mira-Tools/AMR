@@ -224,6 +224,83 @@ class HdRunnerTest {
         assertEquals(null, hd.status.value.hold)
     }
 
+    @Test fun makingWayForTheGameEndsTheWorkBeforeItIsSeenAndKeepsTheQueue() = runBlocking {
+        game("a.ab" to 2, "b.ab" to 1)
+        val hd = runner()
+        engine.free = false
+        hd.enqueue(listOf("a.ab", "b.ab"))
+        val work = async(Dispatchers.Default) { hd.run() }
+        until { engine.busy }
+        // The game is not running yet, and is only started once this is through.
+        withTimeout(3000) { hd.makeWay() }
+        assertFalse(engine.busy)
+        assertTrue(work.await())
+        assertEquals(HdHold.GAME, hd.status.value.hold)
+        assertEquals(2, hd.status.value.waiting)
+        assertEquals("later", phone.scheduled.last())
+        // Nor does it begin again in the seconds the game takes to show up.
+        engine.free = true
+        assertTrue(hd.yields() && hd.run())
+        assertEquals(listOf("a.ab0"), engine.made)
+    }
+
+    @Test fun switchingOffLeavesNothingToWriteButKeepsWhatWasComputed() = runBlocking {
+        game("a.ab" to 1, "b.ab" to 2)
+        val hd = runner()
+        hd.enqueue(listOf("a.ab", "b.ab"))
+        engine.failure = { if (it.color.name == "b.ab0") { engine.free = false }; null }
+        val work = async(Dispatchers.Default) { hd.run() }
+        until { engine.made.lastOrNull() == "b.ab0" }
+        phone.inGame = true
+        work.await()
+        assertEquals(1 to 1, hd.status.value.ready to hd.status.value.waiting)
+
+        phone.on = false
+        hd.forget()
+        assertEquals(0 to 0, hd.status.value.ready to hd.status.value.waiting)
+        phone.inGame = false
+        hd.resume()
+        hd.placeNow()
+        assertTrue(phone.placed.isEmpty())
+        // On again: the page that was done is there, only the others are computed.
+        phone.on = true
+        hd.allow()
+        engine.failure = { null }
+        engine.free = true
+        engine.made.clear()
+        hd.enqueue(listOf("a.ab", "b.ab"))
+        assertTrue(hd.run())
+        assertEquals(listOf("b.ab0", "b.ab1"), engine.made)
+        assertEquals(setOf("a.ab", "b.ab"), phone.placed.flatten().toSet())
+    }
+
+    @Test fun whatIsOnByItselfStaysInLineWhenTheRestIsSwitchedOff() = runBlocking {
+        game("a.ab" to 1, "b.ab" to 1)
+        val hd = runner()
+        hd.enqueue(listOf("a.ab", "b.ab"))
+        hd.prune { it == "b.ab" }
+        assertEquals(1, hd.status.value.waiting)
+        assertTrue(hd.run())
+        assertEquals(listOf("b.ab0"), engine.made)
+        assertEquals(listOf(setOf("b.ab")), phone.placed)
+        hd.enqueue(listOf("a.ab"))
+        hd.prune { false }
+        assertEquals(0, hd.status.value.waiting)
+        assertEquals("cancel", phone.scheduled.last())
+    }
+
+    @Test fun whatWasPlannedWhileItWasOnByDefaultIsDropped() = runBlocking {
+        game("a.ab" to 1)
+        runner().enqueue(listOf("a.ab"))
+        phone.on = false
+        // The system starts the work by itself after an update of the app.
+        val hd = runner()
+        assertEquals(1, hd.status.value.waiting)
+        assertTrue(hd.run())
+        assertTrue(engine.made.isEmpty())
+        assertEquals(0, hd.status.value.waiting)
+    }
+
     @Test fun aPageThatBringsTheProcessDownIsTriedTwiceAndNeverAgain() = runBlocking {
         game("a.ab" to 1, "b.ab" to 2)
         val hd = runner()

@@ -41,6 +41,20 @@ class BundleParts private constructor(
         return group.values.distinct().map { keys -> Group(keys.sorted().toSet(), keys.flatMapTo(linkedSetOf()) { changed.getValue(it) }) }
     }
 
+    /**
+     * Tells the objects that stay as they are when [parts] are left out. With `*` every part is, but those that follow
+     * with a `+`. Null when one of them is not in this file.
+     */
+    internal fun keeper(parts: Set<String>): ((Long) -> Boolean)? {
+        if ("*" in parts) {
+            val taken = parts.filter { it != "*" }.flatMapTo(hashSetOf()) { objects[it.removePrefix("+")].orEmpty() }
+            return { it !in taken }
+        }
+        if (!objects.keys.containsAll(parts)) return null
+        val left = parts.flatMapTo(hashSetOf()) { objects.getValue(it) }
+        return { it in left }
+    }
+
     /** The changed objects no part holds; a file that has any is not made of its parts alone. */
     fun loose(delta: Set<Long>): Set<Long> = delta - objects.values.flatten().toSet()
 

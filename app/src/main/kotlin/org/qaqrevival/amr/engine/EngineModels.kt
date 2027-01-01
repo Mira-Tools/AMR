@@ -24,7 +24,7 @@ data class AppliedBundle(
     val warnings: List<String> = emptyList(),
     /** A per-bundle choice, independent of the versions laid over the file. */
     val enhancedPages: Int = 0,
-    /** 3 since pages are enlarged by a model. What older versions wrote is rebuilt once the new pages are ready. */
+    /** [HD_VERSION] since pages are enlarged by a model. What older versions enlarged is thrown out again. */
     val enhancementVersion: Int = 0,
     /** The model the pages were made with. */
     val hdModel: String? = null,
@@ -41,7 +41,13 @@ data class AppliedBundle(
      * was seen to; false once such a file was found to mix two, which the game does not survive loading.
      */
     val wholeNodes: Boolean? = null,
-)
+) {
+    /** Enlarged without a model, which only took up space. */
+    val oldHd: Boolean get() = enhancedPages > 0 && enhancementVersion < HD_VERSION
+}
+
+/** Raised when enlarged pages have to be made again whatever their model. */
+internal const val HD_VERSION = 3
 
 @Serializable
 data class AppliedState(
@@ -58,7 +64,12 @@ data class AppliedState(
     val returned: Map<String, Long> = emptyMap(),
     /** Originals explicitly prepared for HD, retained even while the master switch is off. */
     val qualityPaths: Set<String> = emptySet(),
-)
+    /** The [HD_VERSION] they were prepared for. */
+    val qualityVersion: Int = 0,
+) {
+    /** Those of [qualityPaths] that still count: what was enlarged without a model is the game's again. */
+    val artwork: Set<String> get() = if (qualityVersion >= HD_VERSION) qualityPaths else bundles.filterValues { it.enhancementVersion >= HD_VERSION }.keys.intersect(qualityPaths)
+}
 
 data class UpdateReport(
     val oldVersion: String,

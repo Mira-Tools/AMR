@@ -65,7 +65,7 @@ class AppHdHost(private val context: Context, private val graph: AppGraph) : HdH
     override suspend fun playing(): Boolean = withContext(Dispatchers.IO) {
         runCatching { graph.games.remote(false).isRunning(server) }.getOrDefault(false)
     }
-    override suspend fun wanted() = graph.settings.readQuality().enabled
+    override suspend fun wanted() = graph.settings.readQuality().any
 
     override fun schedule(charger: Boolean, anew: Boolean) = HdWork.schedule(context, charger, anew)
     override fun later() = HdWork.later(context)

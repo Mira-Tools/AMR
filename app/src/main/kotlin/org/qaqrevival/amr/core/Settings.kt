@@ -66,9 +66,12 @@ class SettingsRepository(private val context: Context, scope: CoroutineScope, pr
         val glass = booleanPreferencesKey("glass_effects")
         val online = booleanPreferencesKey("online_images")
         val repeatAnimations = booleanPreferencesKey("repeat_animations")
-        val hd = booleanPreferencesKey("texture_hd")
+        /** Not the switch of the versions that enlarged without a model. Whoever had that on has not asked for hours of work. */
+        val hd = booleanPreferencesKey("texture_hd_model")
         val hdOperators = stringSetPreferencesKey("texture_hd_excluded_operators")
         val hdParts = stringSetPreferencesKey("texture_hd_excluded_parts")
+        val hdOwnOperators = stringSetPreferencesKey("texture_hd_own_operators")
+        val hdOwnParts = stringSetPreferencesKey("texture_hd_own_parts")
         val hdMode = stringPreferencesKey("hd_mode")
         val hdCache = intPreferencesKey("hd_cache_gb")
         val favorites = stringSetPreferencesKey("favorite_characters")
@@ -81,13 +84,17 @@ class SettingsRepository(private val context: Context, scope: CoroutineScope, pr
     }
 
     private fun retention(p: Preferences) = p[Keys.logDays]?.takeIf { it in LOG_RETENTION_DAYS } ?: 7
-    private fun quality(p: Preferences) = ArtworkQuality(p[Keys.hd] ?: true, p[Keys.hdOperators].orEmpty(), p[Keys.hdParts].orEmpty())
+    private fun quality(p: Preferences) = ArtworkQuality(p[Keys.hd] ?: false, p[Keys.hdOperators].orEmpty(), p[Keys.hdParts].orEmpty(),
+        p[Keys.hdOwnOperators].orEmpty(), p[Keys.hdOwnParts].orEmpty())
     suspend fun readQuality() = quality(context.dataStore.data.first())
     suspend fun setQuality(scope: QualityScope, enabled: Boolean) = change { p ->
         val next = quality(p).with(scope, enabled)
         p[Keys.hd] = next.enabled
+        p.remove(booleanPreferencesKey("texture_hd"))
         p[Keys.hdOperators] = next.disabledOperators
         p[Keys.hdParts] = next.disabledParts
+        p[Keys.hdOwnOperators] = next.enabledOperators
+        p[Keys.hdOwnParts] = next.enabledParts
     }
     val retentionDays = context.dataStore.data.map(::retention)
     // Do not enqueue a provisional six-hour job before the saved settings have loaded.
@@ -97,7 +104,7 @@ class SettingsRepository(private val context: Context, scope: CoroutineScope, pr
         AppSettings(
             quality = quality(p),
             hdMode = HdMode.entries.find { it.name == p[Keys.hdMode] } ?: HdMode.FAST,
-            hdCacheGb = p[Keys.hdCache]?.takeIf { it in HD_CACHE_LIMITS } ?: 2,
+            hdCacheGb = p[Keys.hdCache]?.takeIf { it in HD_CACHE_LIMITS } ?: 0,
             logDays = retention(p),
             accessMode = p[Keys.access]?.let { runCatching { AccessMode.valueOf(it) }.getOrNull() },
             server = p[Keys.server],

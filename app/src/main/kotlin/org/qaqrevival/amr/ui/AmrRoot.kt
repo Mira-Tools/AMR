@@ -178,6 +178,7 @@ fun AmrRoot(controller: AmrController, startTab: Int = MainTab.HOME, startRoutes
                         entry<Route.Subject>(swipeDismiss = swipe) { SubjectPage(it.key) }
                         entry<Route.Viewer>(swipeDismiss = swipe) { ViewerPage(it.target) }
                         entry<Route.Hd>(swipeDismiss = swipe) { org.qaqrevival.amr.ui.pages.HdPage() }
+                        entry<Route.HdOwn>(swipeDismiss = swipe) { org.qaqrevival.amr.ui.pages.HdOwnPage() }
                         entry<Route.Applied>(swipeDismiss = swipe) { AppliedPage() }
                         entry<Route.Imports>(swipeDismiss = swipe) { ImportsPage() }
                         entry<Route.Logs>(swipeDismiss = swipe) { LogsPage() }

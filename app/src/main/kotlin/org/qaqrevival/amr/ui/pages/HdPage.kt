@@ -91,7 +91,7 @@ fun HdPage() {
                         items = HdMode.entries.map { stringResource(it.label) },
                         selected = settings.hdMode.ordinal,
                         summary = stringResource(R.string.hd_mode_hint),
-                        enabled = enabled,
+                        enabled = settings.quality.any && status.available,
                     ) { amr.setHdMode(HdMode.entries[it]) }
                     ArrowPreference(
                         title = stringResource(R.string.quality_all),
@@ -105,7 +105,7 @@ fun HdPage() {
                 Section(stringResource(R.string.hd_cache)) {
                     Dropdown(
                         title = stringResource(R.string.hd_cache_limit),
-                        items = HD_CACHE_LIMITS.map { "$it GB" },
+                        items = HD_CACHE_LIMITS.map { if (it == 0) stringResource(R.string.hd_cache_unlimited) else "$it GB" },
                         selected = HD_CACHE_LIMITS.indexOf(settings.hdCacheGb).coerceAtLeast(0),
                     ) { amr.setHdCacheLimit(HD_CACHE_LIMITS[it]) }
                     ArrowPreference(

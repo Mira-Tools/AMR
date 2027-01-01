@@ -94,6 +94,7 @@ class FakeController(private val scope: CoroutineScope, scenario: Scenario, data
 
     override val settings = MutableStateFlow(
         AppSettings(
+            quality = org.qaqrevival.amr.core.ArtworkQuality(enabled = true),
             onboarded = scenario != Scenario.FRESH,
             favoriteCharacters = if (samples.isEmpty()) emptySet() else setOf("char_002_amiya", "char_1012_skadi2"),
         ),
@@ -292,6 +293,13 @@ class FakeController(private val scope: CoroutineScope, scenario: Scenario, data
 
     override fun setTextureQuality(scope: org.qaqrevival.amr.core.QualityScope, enabled: Boolean) {
         settings.value = settings.value.copy(quality = settings.value.quality.with(scope, enabled))
+    }
+    /** The master switch is off, an operator and two parts are on by themselves. */
+    fun ownHd() {
+        fun part(logical: String, key: String?) = org.qaqrevival.amr.core.QualityScope(logical = logical, part = key)
+        settings.value = settings.value.copy(quality = org.qaqrevival.amr.core.ArtworkQuality()
+            .with(org.qaqrevival.amr.core.QualityScope(operators = setOf("char_1012_skadi2")), true)
+            .with(part("chararts/char_002_amiya.ab", "battle:char_002_amiya"), true).with(part("arts/dynchars/char_1013_chen2_2.ab", "dynamic:char_1013_chen2_2"), true))
     }
     override val hd = MutableStateFlow(HdStatus())
     override fun setHdMode(mode: HdMode) { settings.value = settings.value.copy(hdMode = mode) }

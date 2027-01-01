@@ -55,7 +55,8 @@ data class HdEstimate(val files: Int, val seconds: Long?, val bytes: Long, val f
     val fits: Boolean get() = free <= 0 || bytes < free
 }
 
-val HD_CACHE_LIMITS = listOf(1, 2, 4, 8, 16)
+/** In gigabytes; 0 is no limit. What was computed once should not have to be computed again. */
+val HD_CACHE_LIMITS = listOf(0, 1, 2, 4, 8, 16)
 
 /** What is still to be done, kept over restarts. */
 @Serializable

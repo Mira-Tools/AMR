@@ -101,6 +101,13 @@ fun SettingsPage() {
                         checked = settings.quality.enabled, enabled = !busy,
                         onCheckedChange = { amr.setTextureQuality(org.qaqrevival.amr.core.QualityScope(), it) },
                     )
+                    val own = org.qaqrevival.amr.ui.pages.hdOwn(amr, settings.quality).size
+                    ArrowPreference(
+                        title = stringResource(R.string.hd_own_title),
+                        summary = stringResource(R.string.hd_own_summary),
+                        endActions = { if (own > 0) EndText(own.toString()) },
+                        onClick = { navigator.push(Route.HdOwn) },
+                    )
                     ArrowPreference(
                         title = stringResource(R.string.hd_page_title),
                         summary = hdStatusText(hd),

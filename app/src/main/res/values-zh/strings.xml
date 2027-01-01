@@ -356,6 +356,9 @@
     <string name="check_read_only">只核对游戏文件，不会修改内容。收起后可在首页右上角查看进度。</string>
     <string name="home_selection_changes">%1$d 个文件的 MOD 选择已变化，待同步</string>
     <string name="op_repair">恢复 MOD</string>
+    <string name="op_tidy_hd">清理旧版高清贴图</string>
+    <string name="tidy_hd_done">已恢复 %1$d 个文件，释放 %2$s</string>
+    <string name="tidy_hd_hint">换回原来的贴图，MOD 保持启用。可照常使用 AMR 或启动游戏。</string>
     <string name="op_restore_all">还原全部游戏文件</string>
     <string name="op_delete">删除 MOD</string>
     <string name="op_import">导入 MOD</string>
@@ -484,7 +487,7 @@
         <item quantity="other">%1$d 个使用中的版本需要重新应用</item>
     </plurals>
     <plurals name="home_crashing">
-        <item quantity="other">旧版 AMR 写入的 %1$d 个文件有冲突，游戏可能闪退，或 MOD 不显示。请恢复后再进游戏</item>
+        <item quantity="other">旧版写入的 %1$d 个文件有冲突，请先恢复再进游戏</item>
     </plurals>
     <plurals name="home_overwritten">
         <item quantity="other">%1$d 个文件与上次写入的记录不符</item>
@@ -783,15 +786,24 @@
     <string name="quality_short">高清</string>
     <string name="quality_bundle">本包高清</string>
     <string name="quality_part">本部位高清</string>
-    <string name="quality_parent_off">角色或资源包已关闭高清</string>
-    <string name="quality_master_off">高清总开关已关闭</string>
+    <string name="quality_parent_off">角色或资源包已关闭，可单独开启</string>
+    <string name="quality_own">已单独开启</string>
+    <string name="hd_own_title">单独开启</string>
+    <string name="hd_own_summary">不受总开关影响</string>
+    <string name="hd_own_empty">还没有单独开启的</string>
+    <string name="hd_own_empty_hint">在角色页或部位页打开高清</string>
+    <string name="hd_own_operators">角色</string>
+    <string name="hd_own_parts">部位</string>
+    <string name="hd_own_hint">关闭后改为跟随总开关</string>
+    <string name="hd_cache_unlimited">不限</string>
+    <string name="quality_master_off">总开关已关闭，可单独开启</string>
     <string name="quality_preview_only">仅预览，不会启用 MOD</string>
     <string name="quality_shared">对原版和所有版本生效</string>
     <string name="quality_operator">本角色高清</string>
     <string name="quality_operator_hint">包括所有形态与皮肤，保留单独关闭的部位</string>
     <string name="quality_group">资源高清化</string>
     <string name="quality_master">高清总开关</string>
-    <string name="quality_master_hint">在后台把使用中的 MOD 贴图放大到最多 2 倍。关闭再打开会保留角色和部位的例外。</string>
+    <string name="quality_master_hint">AI 放大使用中的 MOD，耗时较长</string>
     <string name="quality_all">处理更多贴图</string>
     <string name="compare_reference">换参照</string>
     <string name="compare_before">高清前</string>

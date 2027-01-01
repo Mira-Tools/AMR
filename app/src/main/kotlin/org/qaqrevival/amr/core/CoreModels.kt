@@ -25,7 +25,8 @@ data class AppSettings(
     val quality: ArtworkQuality = ArtworkQuality(),
     val hdMode: org.qaqrevival.amr.hd.HdMode = org.qaqrevival.amr.hd.HdMode.FAST,
     /** Most the enlarged pages may take, in GB. */
-    val hdCacheGb: Int = 2,
+    /** 0 for no limit. */
+    val hdCacheGb: Int = 0,
     val accessMode: AccessMode? = null,
     val logDays: Int = 7,
     val server: String? = null,
