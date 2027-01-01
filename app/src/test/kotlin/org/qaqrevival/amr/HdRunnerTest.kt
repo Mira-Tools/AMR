@@ -91,7 +91,13 @@ class HdRunnerTest {
             try {
                 made += job.color.name
                 failure(job)?.let { throw it }
-                while (!free) { if (ended) return false; delay(1) }
+                while (true) {
+                    // Read in this order, a stop that came before the page was let is never missed.
+                    val let = free
+                    if (ended) return false
+                    if (let) break
+                    delay(1)
+                }
                 HdStore(store, { emptyList() }, { Long.MAX_VALUE }).put(key, PackedPage(job.width, job.height, 48, ByteArray(16), 0, null))
                 return true
             } finally {
