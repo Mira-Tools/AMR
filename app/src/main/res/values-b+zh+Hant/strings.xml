@@ -356,8 +356,9 @@
     <string name="check_read_only">只核對遊戲檔案，不會修改內容。收起後可在首頁右上角檢視進度。</string>
     <string name="home_selection_changes">%1$d 個檔案的 MOD 選擇已變更，待同步</string>
     <string name="op_repair">恢復 MOD</string>
-    <string name="op_tidy_hd">清理舊版高清貼圖</string>
-    <string name="tidy_hd_done">已恢復 %1$d 個檔案，釋放 %2$s</string>
+    <string name="op_tidy_hd">整理貼圖</string>
+    <string name="tidy_hd_done">已更新 %1$d 個檔案，釋放 %2$s</string>
+    <string name="tidy_done">已更新 %1$d 個檔案</string>
     <string name="tidy_hd_hint">換回原來的貼圖，MOD 保持啟用。可照常使用 AMR 或啟動遊戲。</string>
     <string name="op_restore_all">還原全部遊戲檔案</string>
     <string name="op_delete">刪除 MOD</string>

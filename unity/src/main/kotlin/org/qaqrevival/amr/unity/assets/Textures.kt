@@ -158,9 +158,28 @@ object Textures {
                 ByteRegion(source, ref.offset.toInt(), ref.size.toInt())
             }
         }
-        val payload = if (TextureFormat.astcBlock(format) != null) stripAstcHeader(data, width, height) else data
-        return TextureData(pathId, value.string("m_Name"), width, height, format, payload)
+        return TextureData(pathId, value.string("m_Name"), width, height, format, pixels(data, width, height, format))
     }
+
+    /** What the graphics chip is meant to read of [data], whatever a mod tool stored before it. */
+    internal fun pixels(data: ByteRegion, width: Int, height: Int, format: Int): ByteRegion =
+        if (TextureFormat.astcBlock(format) != null) stripAstcHeader(data, width, height) else data
+
+    /**
+     * The format and the pixels of a texture that is stored as a whole `.astc` file, or null for any other. The game
+     * takes the header for the first block: the picture then sits one block off its atlas, and its edges fall apart.
+     */
+    internal fun unwrapAstc(data: ByteRegion, width: Int, height: Int): Pair<Int, ByteRegion>? {
+        val payload = stripAstcHeader(data, width, height)
+        if (payload === data) return null
+        val block = data.bytes[data.offset + 4].toInt()
+        val format = (TextureFormat.ASTC_4X4..53).firstOrNull { TextureFormat.astcBlock(it) == block && data.bytes[data.offset + 5].toInt() == block } ?: return null
+        val size = ((width + block - 1) / block) * ((height + block - 1) / block) * 16
+        return format to ByteRegion(payload.bytes, payload.offset, size)
+    }
+
+    internal fun isAstcFile(head: ByteArray, at: Int = 0): Boolean =
+        head.size - at >= 4 && head[at] == 0x13.toByte() && head[at + 1] == 0xAB.toByte() && head[at + 2] == 0xA1.toByte() && head[at + 3] == 0x5C.toByte()
 
     /** Some mod tools store a whole `.astc` file, header included. */
     fun stripAstcHeader(data: ByteArray, width: Int, height: Int, block: Int): ByteArray {

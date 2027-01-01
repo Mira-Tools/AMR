@@ -363,9 +363,9 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
     private suspend fun gameSoon() = departure - System.nanoTime() > 0 || gameRunning(ask = false)
 
     /**
-     * Gives files back the artwork they came with where older versions had enlarged it without a model: that took a
-     * lot of space and brought nothing. It can be hundreds of files, so it runs by itself beside everything else,
-     * makes way for whatever is started, the game above all, and goes on afterwards.
+     * Writes files again that work, but not as they should: artwork older versions enlarged without a model, which
+     * took a lot of space and brought nothing, and textures that are drawn out of place. It can be hundreds of files,
+     * so it runs by itself beside everything else, makes way for whatever is started, the game above all, and goes on afterwards.
      */
     private suspend fun tidyHd() {
         val title = t(R.string.op_tidy_hd)
@@ -377,7 +377,7 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
             if (_update.value.let { it == null || it.versionChanged || it.apkChanged } || gameSoon()) break
             val ended = AtomicBoolean()
             val went = mutex.withLock {
-                val wanted = graph.engine.unwantedHd(server) - untidy
+                val wanted = graph.engine.untidy(server, graph.library.chosen()) - untidy
                 if (wanted.isEmpty()) return@withLock null
                 val session = graph.games.session(askPermission = false)
                 if (session.server != server) return@withLock null
@@ -396,7 +396,7 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
                             watch.cancel()
                         }
                         val after = graph.engine.appliedState(server).bundles
-                        val done = wanted.filter { key -> after[key]?.let { it.oldHd || it.outputMd5 == before[key]?.outputMd5 } != true }
+                        val done = wanted.filter { key -> after[key]?.let { it.oldHd || it.plainTextures == false } != true }
                         files += done.size
                         freed += done.sumOf { key -> before.getValue(key).let { it.outputSize - (after[key]?.outputSize ?: it.originalSize) } }
                         if (!ended.get()) untidy += wanted - done.toSet()
@@ -412,7 +412,7 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
             if (went == null || !ended.get()) break
             // Whoever wanted the turn has it now, and this stands in line again.
         }
-        if (files > 0) emit(OperationResult(title, t(R.string.tidy_hd_done, files, formatBytes(freed.coerceAtLeast(0))), true))
+        if (files > 0) emit(OperationResult(title, if (freed > 1L shl 20) t(R.string.tidy_hd_done, files, formatBytes(freed)) else t(R.string.tidy_done, files), true))
     }
 
     fun checkForUpdates() {

@@ -41,6 +41,8 @@ data class AppliedBundle(
      * was seen to; false once such a file was found to mix two, which the game does not survive loading.
      */
     val wholeNodes: Boolean? = null,
+    /** False when a mod's textures went in as whole `.astc` files, which the game draws out of place. Null until it was looked at. */
+    val plainTextures: Boolean? = null,
 ) {
     /** Enlarged without a model, which only took up space. */
     val oldHd: Boolean get() = enhancedPages > 0 && enhancementVersion < HD_VERSION

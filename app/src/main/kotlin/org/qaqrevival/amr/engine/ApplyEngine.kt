@@ -36,6 +36,7 @@ import org.qaqrevival.amr.unity.bundle.BundleFile
 import org.qaqrevival.amr.unity.bundle.BundleOutput
 import org.qaqrevival.amr.unity.hd.HdJob
 import org.qaqrevival.amr.unity.hd.HdPages
+import org.qaqrevival.amr.unity.merge.AstcFiles
 import org.qaqrevival.amr.unity.merge.BundleMerger
 import org.qaqrevival.amr.unity.merge.MergeLayer
 import org.qaqrevival.amr.unity.merge.NodeLeftovers
@@ -173,7 +174,7 @@ class ApplyEngine(
         /** Puts a finished file on record before the next one is touched. */
         fun note(key: String) = applied.note(server, key, records[key], returned[key], key in managed)
 
-        /** In effect as it is. Its old pages go when [unwantedHd] has its turn, not in the middle of something else. */
+        /** In effect as it is. Its old pages go when [untidy] has its turn, not in the middle of something else. */
         fun clearedLater(key: String, record: AppliedBundle) = record.oldHd && !clearQuality && key !in quality
 
         fun matches(key: String, record: AppliedBundle, layers: List<LibraryMod>, hd: Boolean, excluded: Set<String>) =
@@ -387,6 +388,7 @@ class ApplyEngine(
                         gameSpineVersion = true,
                         preloadAdditions = true,
                         wholeNodes = true,
+                        plainTextures = true,
                     )
                     if (built.enhanced > 0) managed += key
                     note(key)
@@ -458,10 +460,43 @@ class ApplyEngine(
     /** Written with another model, or before all of its pages were ready. */
     private fun AppliedBundle.wantsNewPages() = enhancementVersion == HD_VERSION && (hdModel != hdModel() || hdWaiting > 0)
 
-    /** Files with enlarged pages nobody asked for: made without a model by an older version, or left when enlarging was switched off. */
-    suspend fun unwantedHd(server: GameServer): Set<String> = withContext(Dispatchers.IO) {
+    /**
+     * Files that work but should be written again: with enlarged pages nobody asked for, made without a model by an
+     * older version or left when enlarging was switched off, and with textures drawn out of place. Must not run beside
+     * an operation that writes game files; what was looked at goes on record.
+     */
+    suspend fun untidy(server: GameServer, chosen: List<LibraryMod>): Set<String> = withContext(Dispatchers.IO) {
         val policy = qualityProvider()
-        applied.load(server).bundles.filter { (key, record) -> record.oldHd || record.enhancedPages > 0 && !policy.permits(key) }.keys
+        val state = applied.load(server)
+        val large = state.bundles.filter { (key, record) -> record.oldHd || record.enhancedPages > 0 && !policy.permits(key) }.keys
+        val byLayer = chosen.associateBy { it.layerKey }
+        val verdicts = survey(state.bundles.entries.filter { (key, record) -> record.plainTextures == null && key !in large }, ::AstcFiles) { files, _, record ->
+            val layers = record.layers.map { byLayer[it] ?: return@survey null }
+            layers.none { it.file.kind == FileKind.BUNDLE && it.file.platform == 13 && !it.file.textureOnly && files.found(library.fileOf(it.info)) }
+        }
+        if (verdicts.isNotEmpty()) applied.save(server, state.copy(bundles = state.bundles.mapValues { (key, record) ->
+            verdicts[key]?.let { record.copy(plainTextures = it) } ?: record
+        }))
+        large + state.bundles.filter { (key, record) -> (verdicts[key] ?: record.plainTextures) == false }.keys
+    }
+
+    /** Looks at many records on several threads, each with a [tool] of its own. Without an entry for what could not be told. */
+    private suspend fun <T> survey(
+        records: List<Map.Entry<String, AppliedBundle>>, tool: () -> T, look: (T, String, AppliedBundle) -> Boolean?,
+    ): Map<String, Boolean> = kotlinx.coroutines.coroutineScope {
+        val found = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+        val next = java.util.concurrent.atomic.AtomicInteger()
+        if (records.isNotEmpty()) repeat(Runtime.getRuntime().availableProcessors().coerceIn(2, 6)) {
+            launch {
+                val own = tool()
+                while (true) {
+                    val (key, record) = records.getOrNull(next.getAndIncrement()) ?: break
+                    ensureActive()
+                    runCatching { look(own, key, record) }.getOrNull()?.let { found[key] = it }
+                }
+            }
+        }
+        found
     }
 
     /** Whether building [key] again would put more enlarged pages in it, with [missing] of them still not there. */
@@ -587,33 +622,21 @@ class ApplyEngine(
         }
         if (open.isEmpty()) return@withContext
         val started = System.nanoTime()
-        val results = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
-        val next = java.util.concurrent.atomic.AtomicInteger()
-        kotlinx.coroutines.coroutineScope {
-            repeat(Runtime.getRuntime().availableProcessors().coerceIn(2, 6)) {
-                launch {
-                    val tables = NodeLeftovers()
-                    while (true) {
-                        val (key, record) = open.getOrNull(next.getAndIncrement()) ?: break
-                        ensureActive()
-                        val layers = record.layers.map { byLayer[it] }
-                        // A version that is gone shows as a changed selection, and the file is built again for that.
-                        if (layers.any { it == null }) continue
-                        val mixed = runCatching {
-                            val bundles = layers.filterNotNull().filter { it.file.kind == FileKind.BUNDLE && it.file.platform == 13 && !it.file.textureOnly }
-                            if (bundles.isEmpty()) return@runCatching false
-                            val copy = backups.fileOf(server, record.originalMd5).takeIf { it.isFile }
-                            val original = if (copy != null) tables.original(copy) else
-                                tables.original(apk?.let { OriginalSource.shipped(it, GamePaths(server), record.physical) } ?: return@runCatching null)
-                            original != null && bundles.any { tables.found(original, library.fileOf(it.info), it.only, it.file.delta) }
-                        }.getOrNull() ?: continue
-                        results[key] = !mixed
-                        if (mixed) synchronized(results) {
-                            report(state.bundles + results.filterValues { !it }.mapValues { (at, _) -> state.bundles.getValue(at).copy(wholeNodes = false) })
-                        }
-                    }
-                }
+        val mixedNow = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        val results = survey(open, ::NodeLeftovers) { tables, key, record ->
+            // A version that is gone shows as a changed selection, and the file is built again for that.
+            val layers = record.layers.map { byLayer[it] ?: return@survey null }
+            val bundles = layers.filter { it.file.kind == FileKind.BUNDLE && it.file.platform == 13 && !it.file.textureOnly }
+            if (bundles.isEmpty()) return@survey true
+            val copy = backups.fileOf(server, record.originalMd5).takeIf { it.isFile }
+            val original = if (copy != null) tables.original(copy) else
+                tables.original(apk?.let { OriginalSource.shipped(it, GamePaths(server), record.physical) } ?: return@survey null)
+            val mixed = original != null && bundles.any { tables.found(original, library.fileOf(it.info), it.only, it.file.delta) }
+            if (mixed) synchronized(mixedNow) {
+                mixedNow += key
+                report(state.bundles + mixedNow.associateWith { state.bundles.getValue(it).copy(wholeNodes = false) })
             }
+            !mixed
         }
         if (results.isEmpty()) return@withContext
         applied.save(server, state.copy(bundles = state.bundles.mapValues { (key, record) -> results[key]?.let { record.copy(wholeNodes = it) } ?: record }))

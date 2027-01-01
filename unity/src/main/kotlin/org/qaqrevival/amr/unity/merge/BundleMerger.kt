@@ -746,7 +746,8 @@ object BundleMerger {
                 is ByteArray -> ByteRegion(inline)
                 else -> return null
             }
-            return TextureData(id, value.string("m_Name"), value.int("m_Width"), value.int("m_Height"), value.int("m_TextureFormat"), data)
+            val (width, height, format) = listOf("m_Width", "m_Height", "m_TextureFormat").map(value::int)
+            return TextureData(id, value.string("m_Name"), width, height, format, Textures.pixels(data, width, height, format))
         }
 
         fun install(page: Page, source: PageSource) {
@@ -858,7 +859,20 @@ object BundleMerger {
             // Some Android AB editors put BC blocks directly inside an Android header.
             for (obj in sf.objects) {
                 if (obj.classId != ClassId.TEXTURE_2D || obj.pathId !in touched) continue
-                val v = overrides[obj.pathId]?.value ?: ParsedObject(sf, obj).metadata
+                val override = overrides[obj.pathId]
+                val v = override?.value ?: ParsedObject(sf, obj).metadata
+                // Others store a whole `.astc` file, header and all.
+                if (TextureFormat.astcBlock(v.int("m_TextureFormat")) != null) {
+                    val stored = override?.streams?.payloads?.singleOrNull() ?: when (val inline = v["image data"]) {
+                        is ByteRegion -> inline
+                        is ByteArray -> ByteRegion(inline)
+                        else -> continue
+                    }
+                    Textures.unwrapAstc(stored, v.int("m_Width"), v.int("m_Height"))?.let { (format, pixels) ->
+                        installTexture(obj.pathId, v.int("m_Width"), v.int("m_Height"), format, 1, pixels)
+                    }
+                    continue
+                }
                 if (!v.int("m_TextureFormat").isDesktopBlock()) continue
                 val tex = current(obj.pathId) ?: throw UnityFormatException("Missing BC texture ${obj.pathId}")
                 val packed = convert(PageSource(tex, null, false), false)

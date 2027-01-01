@@ -396,10 +396,10 @@ class EngineFlowTest {
         // What an older version of the app enlarged without a model is thrown out, not made again from there.
         record.save(GameServer.OFFICIAL, record.load(GameServer.OFFICIAL).let { it.copy(bundles = mapOf(path to saved().copy(enhancementVersion = 2, hdModel = null))) })
         assertTrue(engine.hdOutdated(session()).isEmpty())
-        assertEquals(setOf(path), engine.unwantedHd(GameServer.OFFICIAL))
+        assertEquals(setOf(path), engine.untidy(GameServer.OFFICIAL, library.chosen()))
         assertFalse(engine.check(session(), library.chosen()).needsRepair)
         place()
-        assertTrue(engine.unwantedHd(GameServer.OFFICIAL).isEmpty())
+        assertTrue(engine.untidy(GameServer.OFFICIAL, library.chosen()).isEmpty())
 
         // On a full phone the Mod still goes in, without the pages.
         free = 300L shl 20

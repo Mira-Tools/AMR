@@ -65,16 +65,16 @@ class OldHdTest {
         assertTrue(large.all { (path, bytes) -> now(path).contentEquals(bytes) })
 
         // It can be ended at any file and goes on from there.
-        val wanted = engine.unwantedHd(server)
+        val wanted = engine.untidy(server, library.chosen())
         assertEquals(large.keys, wanted)
         var asked = 0
         engine.sync(session(), library.chosen(), force = wanted, targets = wanted, stopRequested = { asked++ > 0 })
-        assertEquals(1, engine.unwantedHd(server).size)
-        val rest = engine.unwantedHd(server)
+        assertEquals(1, engine.untidy(server, library.chosen()).size)
+        val rest = engine.untidy(server, library.chosen())
         val report = engine.sync(session(), library.chosen(), force = rest, targets = rest)
         assertTrue(report.errors.toString(), report.ok)
 
-        assertTrue(engine.unwantedHd(server).isEmpty())
+        assertTrue(engine.untidy(server, library.chosen()).isEmpty())
         assertArrayEquals(original, now(plain))
         assertTrue(now(modded).size < large.getValue(modded).size && !now(modded).contentEquals(original))
         val state = applied.load(server)
@@ -83,6 +83,42 @@ class OldHdTest {
         assertTrue("files enlarged then are not enlarged again", state.artwork.isEmpty())
         assertTrue(library.get("art")!!.inUse)
         assertFalse(engine.check(session(), library.chosen()).needsRepair)
+    }
+
+    @Test fun texturesThatWentInWithTheHeaderOfTheirFileAreWrittenAgain() = runBlocking {
+        val paths = GamePaths(server, temp.newFolder().absolutePath)
+        val root = temp.newFolder()
+        val library = ModLibrary(File(root, "library"), File(root, "parts.json"))
+        library.load()
+        val path = "avg/images/test.ab"
+        val game = fixture("astc_original")
+        val mod = fixture("astc_mod")
+        library.add(ModInfo("m", "m", file = ModFile(path, path, size = mod.size.toLong(), sha1 = Hashes.sha1(mod), md5 = Hashes.md5(mod), platform = 13)), mod)
+        library.choose(listOf("m"))
+        val backups = BackupStore(File(root, "backups"))
+        val applied = AppliedStore(File(root, "applied"))
+        val engine = ApplyEngine(library, backups, applied, OperationLog(File(root, "log"))) { id, _ -> "text$id" }
+        val file = File(paths.bundle(path)).apply { parentFile!!.mkdirs(); writeBytes(mod) }
+        File(paths.hotUpdateList).writeText("""{"versionId":"v1","abInfos":[{"name":"$path","md5":"${Hashes.md5(mod)}","abSize":${mod.size}}]}""")
+        backups.save(server, path, path, "v1", game)
+        applied.save(server, AppliedState(server.packageName, "v1", bundles = mapOf(path to AppliedBundle(path, path, Hashes.md5(game), game.size.toLong(),
+            outputMd5 = Hashes.md5(mod), outputSize = mod.size.toLong(), outputModified = file.lastModified(), layers = library.chosen().map { it.layerKey },
+            versionId = "v1", appliedAt = 1, preloadAdditions = true, wholeNodes = true))))
+        fun session() = GameSession(server, null, LocalFs(), GameIndex.parse(File(paths.hotUpdateList).readText()), paths)
+
+        assertFalse(engine.check(session(), library.chosen()).needsRepair)
+        assertEquals(setOf(path), engine.untidy(server, library.chosen()))
+        assertEquals(false, applied.load(server).bundles.getValue(path).plainTextures)
+        assertEquals(1, engine.sync(session(), library.chosen(), repair = true).unchanged)
+        val report = engine.sync(session(), library.chosen(), force = setOf(path), targets = setOf(path))
+        assertEquals(report.errors.toString(), listOf(path), report.written)
+        assertFalse(org.qaqrevival.amr.unity.merge.AstcFiles().found(file))
+        assertTrue(engine.untidy(server, library.chosen()).isEmpty())
+        // A mod without any is looked at once and left alone.
+        applied.save(server, applied.load(server).let { it.copy(bundles = it.bundles.mapValues { (_, b) -> b.copy(plainTextures = null) }) })
+        library.fileOf(library.get("m")!!.info).writeBytes(game)
+        assertTrue(engine.untidy(server, library.chosen()).isEmpty())
+        assertEquals(true, applied.load(server).bundles.getValue(path).plainTextures)
     }
 
     @Test fun oldPagesGoAndModsStay() = cleared(ArtworkQuality())

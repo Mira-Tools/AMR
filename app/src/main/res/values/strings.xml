@@ -357,8 +357,9 @@
     <string name="check_read_only">This check only reads the game files. You can hide it and follow progress on Home.</string>
     <string name="home_selection_changes">Files to sync after selection changes · %1$d</string>
     <string name="op_repair">Repair mods</string>
-    <string name="op_tidy_hd">Clearing old HD textures</string>
-    <string name="tidy_hd_done">%1$d files restored, %2$s freed</string>
+    <string name="op_tidy_hd">Tidying textures</string>
+    <string name="tidy_hd_done">%1$d files updated, %2$s freed</string>
+    <string name="tidy_done">%1$d files updated</string>
     <string name="tidy_hd_hint">Puts the original artwork back. Mods stay on, and you can keep using AMR or start the game.</string>
     <string name="op_restore_all">Restore all game files</string>
     <string name="op_delete">Delete mods</string>

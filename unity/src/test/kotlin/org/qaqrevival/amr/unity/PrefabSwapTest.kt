@@ -20,7 +20,6 @@ import org.qaqrevival.amr.unity.serialized.ObjectInfo
 import org.qaqrevival.amr.unity.serialized.SerializedFile
 import org.qaqrevival.amr.unity.serialized.SerializedType
 import org.qaqrevival.amr.unity.serialized.TypeTree
-import org.qaqrevival.amr.unity.serialized.TypeTreeNode
 import org.qaqrevival.amr.unity.serialized.TypeTreeValues
 import org.qaqrevival.amr.unity.serialized.UnityString
 import org.qaqrevival.amr.unity.serialized.list
@@ -241,7 +240,7 @@ class PrefabSwapTest {
         assertEquals(FormatReason.INCOMPATIBLE, error.reason)
     }
 
-    companion object {
+    private companion object : TestTrees() {
         private const val NAME = "chararts/char_001_test.ab"
         private const val BATTLE = "dyn/battle/prefabs/skins/character/char_001_test/defaultskin.prefab"
         private const val ART = "dyn/arts/characters/char_001_test/illust_char_001_test_1.prefab"
@@ -250,19 +249,6 @@ class PrefabSwapTest {
         private const val ART_KEY = "art:char_001_test_1"
         private const val BASE_KEY = "base:char_001_test"
 
-        /** `level type name`, with `*` before the type of an array and `!` before one that is padded after. */
-        private fun tree(text: String): () -> TypeTree = {
-            val strings = java.io.ByteArrayOutputStream()
-            fun put(value: String) = strings.size().also { strings.write(value.toByteArray() + 0) }
-            TypeTree(text.trimIndent().lines().mapIndexed { i, line ->
-                val (level, type, name) = line.split(' ')
-                val plain = type.trimStart('*', '!')
-                TypeTreeNode(1, level.toInt(), if ('*' in type) 1 else 0, put(plain), put(name), -1, i, if ('!' in type) 0x4000 else 0, 0, plain, name)
-            }, strings.toByteArray())
-        }
-        private fun pointer(level: Int, name: String) = "$level PPtr<Object> $name\n${level + 1} int m_FileID\n${level + 1} SInt64 m_PathID"
-        private fun string(level: Int, name: String) = "$level string $name\n${level + 1} *!Array Array\n${level + 2} int size\n${level + 2} char data"
-        private fun vector(level: Int, name: String, element: String) = "$level vector $name\n${level + 1} *Array Array\n${level + 2} int size\n$element"
         private val OBJECT = tree("0 GameObject Base\n" + vector(1, "m_Component", "3 ComponentPair data\n" + pointer(4, "component")) + "\n" + string(1, "m_Name"))
         private val TRANSFORM = tree("0 Transform Base\n" + pointer(1, "m_GameObject") + "\n" + vector(1, "m_Children", pointer(3, "data")) + "\n" + pointer(1, "m_Father"))
         private val TEXT = tree("0 TextAsset Base\n" + string(1, "m_Name") + "\n" + string(1, "m_Script"))
