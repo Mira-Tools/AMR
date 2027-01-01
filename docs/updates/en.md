@@ -1,5 +1,17 @@
 # AMR Recent updates
 
+## v1.2.5
+
+- **New** AI upscaling for MOD textures, off by default. Turn it on for everything in Settings, or for single operators and parts.
+- **New** Save whole setups as presets, rotate versions on a schedule or at launch, and undo recent changes.
+- **New** Import pictures, Spine models, audio and emip packages without packing them into a bundle first.
+- **New** Back up and restore the MOD library, and transfer MODs to a computer or another phone over the local network.
+- **New** Check every MOD against the current game files, and see what takes up space.
+- **Improved** Archives are read in place and need less space to import. Split archives work, and imports and applying can be stopped at any time.
+- **Improved** Textures enlarged by the old HD method are cleared after the update to free up space. MODs stay on.
+- **Fixed** MODs made for an older game version could crash the game or not show. AMR points out affected files when you open it and repairs them in one tap.
+- **Fixed** MODs from some compression tools showed broken edges in the game. Affected files are corrected automatically.
+
 ## v1.2.4
 
 - **Improved** Operator and story pages share a resource index to load faster and use less memory.
@@ -27,9 +39,3 @@
 - **Improved** MODs stay in your library but remain disabled while their game files are missing.
 - **Improved** Batch imports and applying MODs use less memory.
 - **Improved** AMR starts faster and reopens previews more quickly.
-
-## v1.2.0
-
-- **Improved** Importing large animated MODs is more reliable on low-memory devices.
-- **Improved** Writing game files is faster and switching versions in quick succession is more reliable.
-- **Fixed** Update checks now work when GitHub limits requests or the repository moves.
