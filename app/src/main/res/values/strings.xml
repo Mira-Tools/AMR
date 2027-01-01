@@ -372,9 +372,8 @@
     <string name="similar_import">Similar version found</string>
     <string name="import_existing">Existing</string>
     <string name="import_incoming">Incoming</string>
-    <string name="import_match_hint">Reviewed %1$d/%2$d · Swipe to browse. New archives the existing MOD.</string>
+    <string name="import_rest">Apply to the other %1$d too</string>
     <string name="import_keep_both">Keep both</string>
-    <string name="import_match_shared">Reviewed %1$d/%2$d · The game original or linked MOD stays available.</string>
     <string name="import_review_waiting">Waiting for your choices</string>
     <string name="import_review_apply">Processing %1$s</string>
     <string name="import_review_done">Choices applied</string>

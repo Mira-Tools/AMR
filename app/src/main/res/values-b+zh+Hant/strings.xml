@@ -371,9 +371,8 @@
     <string name="similar_import">發現相似版本</string>
     <string name="import_existing">已有</string>
     <string name="import_incoming">本次匯入</string>
-    <string name="import_match_hint">已確認 %1$d/%2$d · 左右滑動檢視，保留新增會封存舊版</string>
+    <string name="import_rest">其餘 %1$d 個一起處理</string>
     <string name="import_keep_both">都保留</string>
-    <string name="import_match_shared">已確認 %1$d/%2$d · 遊戲原版或關聯其他部位的 MOD 不能移除</string>
     <string name="import_review_waiting">等待確認相似版本</string>
     <string name="import_review_apply">正在處理 %1$s</string>
     <string name="import_review_done">已處理全部選擇</string>

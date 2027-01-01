@@ -38,6 +38,10 @@ enum class CircleIcon(internal val path: String, internal val ring: Boolean = fa
     Undo("M9 5L4 10l5 5M4.5 10H15a5 5 0 0 1 0 10h-4"),
     /** The next of several: a rotation. */
     Next("M16.5 3.5l3.5 3.5-3.5 3.5M20 7H8.5A4.5 4.5 0 0 0 4 11.5M7.5 20.5L4 17l3.5-3.5M4 17h11.5A4.5 4.5 0 0 0 20 12.5"),
+    /** What is there stays. */
+    Keep("M6.500 4h11A2.500 2.500 0 0 1 20 6.500v11a2.500 2.500 0 0 1-2.500 2.500h-11A2.500 2.500 0 0 1 4 17.500v-11A2.500 2.500 0 0 1 6.500 4ZM8.200 12.200l2.700 2.700 5-5.400"),
+    /** One beside the other. */
+    Both("M6 8.500h7.500a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-7.500a2 2 0 0 1 2-2ZM8.500 5.800A2 2 0 0 1 10.400 4H18a2 2 0 0 1 2 2v7.600a2 2 0 0 1-1.800 1.900"),
     Clock("M12 3.500a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17ZM12 7.500V12l3 2"),
     Delete("M4.5 6.500h15M9.5 6.500V4h5v2.500M6.5 6.500l.8 13h9.400l.8-13M10.2 10.500v5M13.8 10.500v5"),
 }
@@ -51,7 +55,8 @@ fun TopBarButton(icon: ImageVector, label: String, tint: Color = MiuixTheme.colo
 /**
  * An action beside what it acts on: a light circle with a line icon, in a 48 dp touch target.
  *
- * @param onClick null for a mark that only says how things are.
+ * @param onClick null for a mark that only says how things are, or one that is part of something larger to tap: that
+ *   hands over its [source], so the circle shows the press.
  */
 @Composable
 fun CircleAction(
@@ -62,9 +67,9 @@ fun CircleAction(
         CircleIcon.Delete -> AmrColors.Danger
         else -> MiuixTheme.colorScheme.onSurface
     },
+    source: MutableInteractionSource = remember { MutableInteractionSource() },
 ) {
     val color = if (enabled) tint else tint.copy(alpha = 0.38f)
-    val source = remember { MutableInteractionSource() }
     val path = remember(icon) { icon.path.takeIf { it.isNotEmpty() }?.let { PathParser().parsePathString(it).toPath() } }
     val plain = tint == MiuixTheme.colorScheme.onSurface
     Box(

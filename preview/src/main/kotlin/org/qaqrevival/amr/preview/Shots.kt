@@ -302,7 +302,7 @@ object Shots {
                     }
                     val mode = remember { mutableStateOf(CompareMode.WIPE) }
                     Column(Modifier.width(320.dp).height(540.dp).background(androidx.compose.ui.graphics.Color.White)) {
-                        ComparisonView(frame, "A", "B", remember { ZoomState() }, Modifier.weight(1f).fillMaxWidth(),
+                        ComparisonView(frame, org.qaqrevival.amr.ui.pages.CompareSide("A", "", ""), org.qaqrevival.amr.ui.pages.CompareSide("B", "", ""), remember { ZoomState() }, Modifier.weight(1f).fillMaxWidth(),
                             mode.value, { mode.value = it }, hd = true)
                     }
                 }
@@ -326,7 +326,7 @@ object Shots {
                     Column(Modifier.fillMaxWidth().height(760.dp).background(androidx.compose.ui.graphics.Color.White)) {
                         for ((computing, failed) in listOf(null to false, 0.42f to false, null to true)) {
                             val zoom = remember { ZoomState() }
-                            ComparisonView(frame, "A · 原图  1024×1024", "B · 高清后  1024×1024", zoom, Modifier.weight(1f).fillMaxWidth(), CompareMode.WIPE, {}, hd = true)
+                            ComparisonView(frame, org.qaqrevival.amr.ui.pages.CompareSide("A", "原图", "1024×1024"), org.qaqrevival.amr.ui.pages.CompareSide("B", "高清后", "1024×1024"), zoom, Modifier.weight(1f).fillMaxWidth(), CompareMode.WIPE, {}, hd = true)
                             org.qaqrevival.amr.ui.pages.ComparisonFoot(frame, CompareMode.WIPE, zoom, androidx.compose.ui.unit.IntSize.Zero, computing, failed) {}
                         }
                     }
@@ -434,10 +434,10 @@ object Shots {
             tap(380, 26)
         },
         Shot("import-pager", prepare = { c ->
-            val file = File(System.getProperty("amr.samples"), "chararts__char_107_liskam.ab")
+            val file = File(System.getProperty("amr.samples"), "chararts__char_1012_skadi2.ab")
             val pages = (1..3).map { n ->
-                val part = if (n == 2) "base:char_107_liskam" else "battle:char_107_liskam"
-                org.qaqrevival.amr.work.SimilarImport("incoming$n","chararts/char_107_liskam.ab",part,"已有方案","方案 $n","older$n:hash") {
+                val part = if (n == 2) "base:char_1012_skadi2" else "battle:char_1012_skadi2"
+                org.qaqrevival.amr.work.SimilarImport("incoming$n","chararts/char_1012_skadi2.ab",part,if (n == 2) "游戏原版" else "已有方案","方案 $n","older$n:hash".takeIf { n != 2 }) {
                     val data = org.qaqrevival.amr.unity.assets.BundleContents.read(
                         org.qaqrevival.amr.unity.bundle.BundleFile.read(file.readBytes()))
                     org.qaqrevival.amr.unity.merge.TextureReview(data,data,part)
@@ -446,20 +446,16 @@ object Shots {
             c.held.value = HeldImport("sample-review",pages.map { it.incoming },pages)
             c.progress.value = OperationProgress("导入 MOD","等待确认相似版本",detailed = true)
         }) {
-            settle(1250)
+            settle(1000)
             snap("review-start")
-            pinch(204, 460, 30, 76)
-            swipe(205, 465, 280, 465)
-            snap("review-drag")
-            tap(94, 828)
-            settle(650)
-            snap("review-next")
-            swipe(318, 416, 77, 416)
-            settle(550)
-            snap("review-third")
-            tap(316, 828)
-            settle(550)
-            tap(206, 828)
+            tap(100, 805)
+            settle(1000)
+            // The game's own cannot be replaced: two choices.
+            snap("review-original")
+            tap(205, 746)
+            settle(300)
+            snap("review-rest")
+            tap(100, 805)
             settle(550)
             check(controller.held.value!!.decision.isCompleted)
         },

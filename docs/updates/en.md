@@ -8,6 +8,7 @@
 - **New** Back up and restore the MOD library, and transfer MODs to a computer or another phone over the local network.
 - **New** Check every MOD against the current game files, and see what takes up space.
 - **Improved** Archives are read in place and need less space to import. Split archives work, and imports and applying can be stopped at any time.
+- **Improved** Similar versions found during an import can be settled all at once, and the choice is easier to read.
 - **Improved** Textures enlarged by the old HD method are cleared after the update to free up space. MODs stay on.
 - **Fixed** MODs made for an older game version could crash the game or not show. AMR points out affected files when you open it and repairs them in one tap.
 - **Fixed** MODs from some compression tools showed broken edges in the game. Affected files are corrected automatically.

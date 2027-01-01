@@ -131,6 +131,17 @@ class LibraryTest {
         assertFalse(batch.submit(ImportDecision.entries))
     }
 
+    @Test fun oneAnswerSettlesAllThatAreLeft() {
+        fun page(id: String, layer: String?) = SimilarImport(id, "a.ab", "art:test", "old", id, layer) { error("unexpected load") }
+        val batch = HeldImport("demo", emptyList(), listOf(page("a", "a:1"), page("b", null), page("c", "c:1"), page("game", null)))
+        val none = List<ImportDecision?>(4) { null }
+        assertEquals(List(4) { ImportDecision.EXISTING }, batch.answerRest(none, 0, ImportDecision.EXISTING))
+        // What was answered before stays, but for the page in front. The game's own cannot be replaced, so both are kept.
+        val before = listOf(ImportDecision.BOTH, null, ImportDecision.EXISTING, null)
+        assertEquals(listOf(ImportDecision.BOTH, ImportDecision.BOTH, ImportDecision.NEW, ImportDecision.BOTH), batch.answerRest(before, 2, ImportDecision.NEW))
+        assertTrue(batch.submit(batch.answerRest(before, 2, ImportDecision.NEW)))
+    }
+
     @Test fun replacementIsRecoverableAndRetainsTheActiveSlot() = inLibrary { dir, library ->
         val logical = "chararts/char_123_test.ab"
         library.add(version("old", logical, "battle:x"), byteArrayOf(1))

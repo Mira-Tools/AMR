@@ -9,6 +9,10 @@ import org.qaqrevival.amr.work.SimilarImport
 import org.qaqrevival.amr.work.ImportDecision
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import top.yukonga.miuix.kmp.basic.HorizontalDivider
+import top.yukonga.miuix.kmp.basic.Switch
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.background
@@ -166,6 +170,11 @@ private fun renderFrame(
     return Frame(a, b, DifferenceMask.between(left, right, check), stats, sizeA, sizeB, skipped, false, pair.sampled, pair.waiting)
 }
 
+/** One of the two that are compared. */
+internal class CompareSide(val mark: String, val title: String, val detail: String) {
+    val line get() = listOf(mark, title, detail).filter { it.isNotBlank() }.joinToString(" · ")
+}
+
 internal enum class CompareMode(val label: Int) {
     STACK(R.string.compare_stack), OVERLAY(R.string.compare_overlay),
     WIPE(R.string.compare_wipe), DIFFERENCE(R.string.compare_highlight)
@@ -177,8 +186,8 @@ internal enum class CompareMode(val label: Int) {
  * @param measured is told the size of one picture's frame, which is not that of [area] while two stand in it. */
 @Composable
 internal fun ColumnScope.ComparisonView(
-    shown: Frame, first: String, last: String, zoom: ZoomState, area: Modifier,
-    mode: CompareMode, select: (CompareMode) -> Unit, hd: Boolean, measured: (IntSize) -> Unit = {},
+    shown: Frame, first: CompareSide, last: CompareSide, zoom: ZoomState, area: Modifier,
+    mode: CompareMode, select: (CompareMode) -> Unit, hd: Boolean, inset: Dp = 0.dp, measured: (IntSize) -> Unit = {},
 ) {
     var blend by rememberSaveable { mutableFloatStateOf(.5f) }
     var gain by rememberSaveable { mutableIntStateOf(if (hd) 4 else 1) }
@@ -191,7 +200,9 @@ internal fun ColumnScope.ComparisonView(
     val pane = area.onSizeChanged(measured)
     // Wider than high, the window has room for the two beside each other rather than one over the other.
     val sideways = hasRail() && windowSize().let { it.width > it.height }
-    val controls = Modifier.align(Alignment.CenterHorizontally).widthIn(max = 640.dp)
+    val controls = Modifier.align(Alignment.CenterHorizontally).widthIn(max = 640.dp).padding(horizontal = inset)
+    // Side by side each has its own frame to be named in.
+    if (mode != CompareMode.STACK) CompareLegend(first, last, Modifier.padding(horizontal = inset + 2.dp))
     when {
         difference -> {
             val data = checkNotNull(mask)
@@ -204,8 +215,8 @@ internal fun ColumnScope.ComparisonView(
                     }.getOrNull()
                 }
             }
-            ComparePane("$first\n$last", shown.a, null, heat, 0f, zoom, pane, grey = true)
-            Row(controls.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 14.dp),
+            ComparePane(null, shown.a, null, heat, 0f, zoom, pane, grey = true)
+            Row(controls.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 val title = stringResource(R.string.compare_sensitivity)
                 Text(title, style = MiuixTheme.textStyles.footnote1)
@@ -221,34 +232,35 @@ internal fun ColumnScope.ComparisonView(
         }
         mode == CompareMode.STACK -> {
             if (sideways) Row(area, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                ComparePane(first, shown.a, null, null, 0f, zoom, Modifier.weight(1f).fillMaxHeight().onSizeChanged(measured))
-                ComparePane(last, shown.b, null, null, 0f, zoom, Modifier.weight(1f).fillMaxHeight())
+                ComparePane(first.line, shown.a, null, null, 0f, zoom, Modifier.weight(1f).fillMaxHeight().onSizeChanged(measured))
+                ComparePane(last.line, shown.b, null, null, 0f, zoom, Modifier.weight(1f).fillMaxHeight())
             } else {
-                ComparePane(first, shown.a, null, null, 0f, zoom, pane)
+                ComparePane(first.line, shown.a, null, null, 0f, zoom, pane)
                 Spacer(Modifier.height(6.dp))
-                ComparePane(last, shown.b, null, null, 0f, zoom, area)
+                ComparePane(last.line, shown.b, null, null, 0f, zoom, area)
             }
         }
         else -> {
             val wipe = mode != CompareMode.OVERLAY
-            ComparePane("$first\n$last", shown.a, shown.b, null, blend, zoom, pane,
+            val label = stringResource(if (wipe) R.string.compare_wipe else R.string.compare_opacity)
+            val adjust = Modifier.semantics {
+                contentDescription = label
+                progressBarRangeInfo = ProgressBarRangeInfo(blend, 0f..1f)
+                setProgress { blend = it.coerceIn(0f, 1f); true }
+            }
+            // The line in the picture is its own handle. Only the mix needs a bar.
+            ComparePane(null, shown.a, shown.b, null, blend, zoom, if (wipe) pane.then(adjust) else pane,
                 wipe = if (wipe) ({ v -> blend = v }) else null)
-            Row(controls.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 10.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("A", Modifier.clickable { blend = 0f }.padding(8.dp), color = scheme.primary)
-                val label = stringResource(if (wipe) R.string.compare_wipe else R.string.compare_opacity)
-                ScrubBar(blend, { blend = it }, Modifier.weight(1f).semantics {
-                    contentDescription = label
-                    progressBarRangeInfo = ProgressBarRangeInfo(blend, 0f..1f)
-                    setProgress { blend = it.coerceIn(0f, 1f); true }
-                })
-                Text("B ${(blend * 100).roundToInt()}%", Modifier.clickable { blend = 1f }.padding(8.dp), color = scheme.primary)
+            if (!wipe) Row(controls.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(first.mark, Modifier.clickable { blend = 0f }.padding(10.dp), color = scheme.primary)
+                ScrubBar(blend, { blend = it }, Modifier.weight(1f).then(adjust))
+                Text(last.mark, Modifier.clickable { blend = 1f }.padding(10.dp), color = scheme.primary)
             }
         }
     }
     // All four choices fit in one track. The active one is also announced as a tab.
-    Row(controls.padding(horizontal = 12.dp, vertical = 4.dp).fillMaxWidth()
-        .clip(RoundedCornerShape(16.dp)).background(scheme.onSurface.copy(alpha = .06f))
+    Row(controls.padding(vertical = 6.dp).fillMaxWidth()
+        .clip(RoundedCornerShape(12.dp)).background(scheme.onSurface.copy(alpha = .05f))
         .padding(3.dp).selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
         CompareMode.entries.forEach { choice ->
             val selected = (if (mode == CompareMode.DIFFERENCE && mask == null) CompareMode.WIPE else mode) == choice
@@ -258,9 +270,9 @@ internal fun ColumnScope.ComparisonView(
                 selected -> scheme.primary
                 else -> scheme.onSurface
             }
-            Box(Modifier.weight(1f).heightIn(min = 42.dp).clip(RoundedCornerShape(13.dp))
+            Box(Modifier.weight(1f).heightIn(min = 34.dp).clip(RoundedCornerShape(9.dp))
                 .background(if (selected) scheme.surfaceContainer else Color.Transparent)
-                .selectable(selected, enabled, role = Role.Tab) { select(choice) }.padding(vertical = 6.dp),
+                .selectable(selected, enabled, role = Role.Tab) { select(choice) }.padding(vertical = 4.dp),
                 contentAlignment = Alignment.Center) {
                 Text(stringResource(if (choice == CompareMode.STACK && sideways) R.string.compare_side else choice.label), color = tint, style = MiuixTheme.textStyles.footnote1,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
@@ -270,6 +282,19 @@ internal fun ColumnScope.ComparisonView(
     }
 }
 
+/** Names the two sides where they are: the first at the left, the other at the right. */
+@Composable
+private fun CompareLegend(first: CompareSide, last: CompareSide, modifier: Modifier) {
+    val scheme = MiuixTheme.colorScheme
+    Row(modifier.fillMaxWidth().padding(bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        for ((side, align) in listOf(first to TextAlign.Start, last to TextAlign.End)) Column(Modifier.weight(1f)) {
+            Text(side.title, Modifier.fillMaxWidth(), textAlign = align, style = MiuixTheme.textStyles.body2, fontWeight = FontWeight.Medium,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(listOf(side.mark, side.detail).filter { it.isNotBlank() }.joinToString(" · "), Modifier.fillMaxWidth(), textAlign = align,
+                style = MiuixTheme.textStyles.footnote1, color = scheme.onSurfaceVariantSummary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
 
 @Composable
 internal fun ImportComparison(offer: HeldImport, show: Boolean, onHide: () -> Unit) {
@@ -280,6 +305,8 @@ internal fun ImportComparison(offer: HeldImport, show: Boolean, onHide: () -> Un
     val item = pages[current]
     var decisions by rememberSaveable(offer.sessionId) { mutableStateOf(IntArray(pages.size)) }
     var moving by remember { mutableStateOf(false) }
+    // Ticked, the next answer is the one for every page that has none yet.
+    var rest by rememberSaveable(offer.sessionId) { mutableStateOf(false) }
     val window = LocalWindowInfo.current.containerSize
     val height = with(LocalDensity.current) { (window.height.toDp() * .58f).coerceIn(220.dp, 580.dp) }
 
@@ -288,8 +315,8 @@ internal fun ImportComparison(offer: HeldImport, show: Boolean, onHide: () -> Un
 
     fun decide(choice: ImportDecision) {
         if (moving || pager.isScrollInProgress || offer.decision.isCompleted) return
-        val updated = decisions.copyOf()
-        updated[current] = choice.ordinal + 1
+        val updated = if (rest) offer.answerRest(decisions.map { ImportDecision.entries.getOrNull(it - 1) }, current, choice).map { it.ordinal + 1 }.toIntArray()
+            else decisions.copyOf().also { it[current] = choice.ordinal + 1 }
         decisions = updated
         val next = updated.indices.firstOrNull { it > current && updated[it] == 0 } ?: updated.indexOf(0)
         if (next == -1) {
@@ -304,19 +331,12 @@ internal fun ImportComparison(offer: HeldImport, show: Boolean, onHide: () -> Un
 
     val part = listOf(partOwner(item.logical, item.part), partLabel(item.part, item.logical))
         .filter { it.isNotBlank() }.distinct().joinToString(" · ")
-    val labels = listOf(stringResource(R.string.import_skip_one), stringResource(R.string.import_keep_one),
-        stringResource(R.string.import_keep_both))
-    val selected = labels.getOrNull(decisions[current] - 1)
+    val left = decisions.indices.count { it != current && decisions[it] == 0 }
     AmrDialog(
         show = show,
         title = stringResource(R.string.similar_import) + "  ${current + 1}/${pages.size}",
-        summary = if (selected != null) "$part  ·  ✓ $selected" else part,
+        summary = part,
         onDismissRequest = onHide,
-        dismiss = labels[0], alternate = labels[1], confirm = labels[2],
-        alternateEnabled = item.existingLayer != null,
-        onDismissAction = { decide(ImportDecision.EXISTING) },
-        onAlternate = { decide(ImportDecision.NEW) },
-        onConfirm = { decide(ImportDecision.BOTH) },
         maxWidth = if (hasRail()) 720.dp else DialogDefaults.MaxWidth,
         height = if (large) (windowSize().height * 0.88f).coerceAtMost(800.dp) else Dp.Unspecified,
     ) {
@@ -333,12 +353,41 @@ internal fun ImportComparison(offer: HeldImport, show: Boolean, onHide: () -> Un
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Footnote(entry.incoming) }
             }
         }
-        Text(
-            stringResource(if (item.existingLayer == null) R.string.import_match_shared else R.string.import_match_hint,
-                decisions.count { it != 0 }, pages.size),
-            modifier = Modifier.padding(top = 6.dp).fillMaxWidth(), textAlign = TextAlign.Center,
-            color = MiuixTheme.colorScheme.onSurfaceVariantSummary, style = MiuixTheme.textStyles.footnote1,
-        )
+        // One card, read from the top: what the answer is for, then the answer.
+        Column(Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp).widthIn(max = 480.dp).fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp)).background(MiuixTheme.colorScheme.onSurface.copy(alpha = .05f))) {
+            if (left > 0) {
+                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(rest, role = Role.Switch) { rest = it }.padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(stringResource(R.string.import_rest, left), Modifier.weight(1f), style = MiuixTheme.textStyles.body2)
+                    Switch(checked = rest, onCheckedChange = null)
+                }
+                HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+            }
+            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                @Composable
+                fun choice(icon: CircleIcon, label: Int, decision: ImportDecision) =
+                    KeepChoice(icon, stringResource(label), decisions[current] == decision.ordinal + 1, Modifier.weight(1f)) { decide(decision) }
+                choice(CircleIcon.Keep, R.string.import_skip_one, ImportDecision.EXISTING)
+                // The game's own, and a version tied to other parts, cannot go; then there is nothing to choose here.
+                if (item.replaceable) choice(CircleIcon.Next, R.string.import_keep_one, ImportDecision.NEW)
+                choice(CircleIcon.Both, R.string.import_keep_both, ImportDecision.BOTH)
+            }
+        }
+    }
+}
+
+/** One way to settle a page: a line icon on a light circle with its name below, all of it to be tapped. */
+@Composable
+private fun KeepChoice(icon: CircleIcon, label: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val scheme = MiuixTheme.colorScheme
+    val source = remember { MutableInteractionSource() }
+    val tint = if (selected) scheme.primary else scheme.onSurface
+    Column(modifier.touchTarget(source, onClick = onClick).semantics(mergeDescendants = true) { this.selected = selected },
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        CircleAction(icon, label, null, tint = tint, source = source)
+        Text(label, style = MiuixTheme.textStyles.footnote1, color = tint, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            modifier = Modifier.clearAndSetSemantics {}, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -379,17 +428,17 @@ private fun ImportReviewPage(entry: SimilarImport) {
         if (review != null && review.options.size > 1) {
             ChoiceStrip(reviewLabels(review), page) { index = it }
         }
-        val first = "A · " + stringResource(R.string.import_existing) + " · " + entry.existing
-        val last = "B · " + stringResource(R.string.import_incoming) + " · " + entry.incoming
+        val existing = stringResource(R.string.import_existing)
+        val incoming = stringResource(R.string.import_incoming)
         if (shown == null) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 val status = if (opened?.isFailure == true || loaded?.isFailure == true) R.string.compare_unknown else R.string.compare_reading
-                Footnote("$first\n$last\n" + stringResource(status))
+                Footnote("$existing · ${entry.existing}\n$incoming · ${entry.incoming}\n" + stringResource(status))
             }
         } else {
             val zoom = remember(shown) { ZoomState() }
             if (shown.sampled) Footnote(stringResource(R.string.compare_sampled))
-            ComparisonView(shown, "$first  ${shown.sizeA}", "$last  ${shown.sizeB}", zoom,
+            ComparisonView(shown, CompareSide(existing, entry.existing, shown.sizeA), CompareSide(incoming, entry.incoming, shown.sizeB), zoom,
                 Modifier.fillMaxWidth().weight(1f), mode, { mode = it }, hd = false)
         }
     }
@@ -497,8 +546,8 @@ internal fun TextureComparisonPage(route: Route.Compare) {
             val titleA = if (hd) stringResource(R.string.compare_before) else labels[reference] ?: stringResource(R.string.parts_in_use)
             val titleB = if (hd) stringResource(if (installed) R.string.compare_written else R.string.compare_after)
                 else labels[route.candidate] ?: stringResource(R.string.compare_candidate)
-            val first = "A · $titleA  ${shown.sizeA}"
-            val last = "B · $titleB  ${shown.sizeB}"
+            val first = CompareSide("A", titleA, shown.sizeA)
+            val last = CompareSide("B", titleB, shown.sizeB)
             val area = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 10.dp)
             val measured = { current: IntSize ->
                 if (panel.width > 0 && panel.height > 0 && zoom.zoomed && current != panel) {
@@ -507,7 +556,7 @@ internal fun TextureComparisonPage(route: Route.Compare) {
                 }
                 panel = current
             }
-            ComparisonView(shown, first, last, zoom, area, mode, { mode = it }, hd, measured)
+            ComparisonView(shown, first, last, zoom, area, mode, { mode = it }, hd, 10.dp, measured)
             ComparisonFoot(shown, mode, zoom, panel, computing, failed, compute = { job: HdJob ->
                 computing = 0f
                 failed = false
@@ -604,7 +653,7 @@ private val greyReference = ColorFilter.colorMatrix(ColorMatrix(floatArrayOf(
 
 @Composable
 private fun ComparePane(
-    title: String, first: ImageBitmap, second: ImageBitmap?, highlight: ImageBitmap?,
+    title: String?, first: ImageBitmap, second: ImageBitmap?, highlight: ImageBitmap?,
     fraction: Float, zoom: ZoomState, modifier: Modifier, wipe: ((Float) -> Unit)? = null, grey: Boolean = false,
 ) {
     val divider = MiuixTheme.colorScheme.primary
@@ -647,8 +696,8 @@ private fun ComparePane(
             }
             if (highlight != null) layer(highlight, 1f, BlendMode.SrcOver, first)
         }
-        Text(title, modifier = Modifier.padding(8.dp).background(Color.Black.copy(alpha = .62f), RoundedCornerShape(9.dp))
+        if (title != null) Text(title, modifier = Modifier.padding(8.dp).background(Color.Black.copy(alpha = .62f), RoundedCornerShape(9.dp))
             .padding(horizontal = 10.dp, vertical = 4.dp), color = Color.White, style = MiuixTheme.textStyles.footnote1,
-            maxLines = if (second == null && !grey) 1 else 2, overflow = TextOverflow.Ellipsis)
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

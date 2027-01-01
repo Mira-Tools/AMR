@@ -34,7 +34,10 @@ class SimilarImport(
     val id: String, val logical: String, val part: String, val existing: String, val incoming: String,
     val existingLayer: String? = null,
     val load: () -> org.qaqrevival.amr.unity.merge.TextureReview,
-)
+) {
+    /** Whether the one that is there can make room. The game's own cannot, nor one that is tied to other parts. */
+    val replaceable: Boolean get() = existingLayer != null
+}
 
 enum class ImportDecision { EXISTING, NEW, BOTH }
 
@@ -42,6 +45,14 @@ class HeldImport(
     val sessionId: String, val files: List<String>, val comparisons: List<SimilarImport> = emptyList(),
 ) {
     internal val decision = kotlinx.coroutines.CompletableDeferred<Map<String, ImportDecision>>()
+
+    /**
+     * The answer [choice] to the page [at], and to every other that has none yet. Where the one that is there cannot go,
+     * taking the new one means having both.
+     */
+    internal fun answerRest(answers: List<ImportDecision?>, at: Int, choice: ImportDecision): List<ImportDecision> = comparisons.indices.map { i ->
+        answers[i].takeIf { i != at } ?: if (choice == ImportDecision.NEW && !comparisons[i].replaceable) ImportDecision.BOTH else choice
+    }
 
     // A review can be put away without treating the unseen pages as declined.
     internal fun submit(answers: List<ImportDecision?>): Boolean {
