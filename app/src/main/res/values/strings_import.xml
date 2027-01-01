@@ -2,6 +2,7 @@
 <resources>
     <string name="action_stop">Stop</string>
     <string name="stopping">Finishing the current file…</string>
+    <string name="stopped">Stopped. What is done was kept.</string>
     <string name="cause_damaged">The file is damaged or incomplete. Download it again.</string>
     <string name="cause_encrypted">The file is locked by its maker and cannot be opened. Ask for an unlocked one.</string>
     <string name="cause_platform">This was made for another system. Only Android and Windows files can be used.</string>
@@ -34,7 +35,6 @@
     <string name="replaced_restore">Put back</string>
     <string name="replaced_delete_all">Delete all</string>
     <string name="replaced_delete_message">Frees %1$s. This cannot be undone.</string>
-    <string name="replaced_restored">%1$s is back in the library</string>
     <string name="settings_keep_backups">Older originals to keep</string>
     <string name="settings_keep_backups_summary">Per file, after a game update</string>
     <plurals name="replaced_delete_title">

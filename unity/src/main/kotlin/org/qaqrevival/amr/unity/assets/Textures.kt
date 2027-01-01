@@ -1,11 +1,11 @@
 package org.qaqrevival.amr.unity.assets
 
+import org.qaqrevival.amr.unity.NativeKernels
 import org.qaqrevival.amr.unity.bundle.StreamRange
 import org.qaqrevival.amr.unity.serialized.ByteRegion
 import org.qaqrevival.amr.unity.serialized.SerializedFile
 import org.qaqrevival.amr.unity.serialized.int
 import org.qaqrevival.amr.unity.serialized.string
-import java.nio.ByteBuffer
 
 /** Unity TextureFormat values that matter for previews. */
 object TextureFormat {
@@ -27,7 +27,16 @@ object TextureFormat {
     const val ETC2_RGB = 45
     const val ETC2_RGBA1 = 46
     const val ETC2_RGBA8 = 47
+    const val ASTC_4X4 = 48
+    const val ASTC_5X5 = 49
+    const val ASTC_6X6 = 50
     const val R8 = 63
+
+    /** Block formats of desktop graphics cards, which a phone cannot read. */
+    fun isDesktop(format: Int) = format == DXT1 || format == DXT5 || format in 24..29
+
+    /** Compressed the way Android stores it. A texture in one of these is taken over byte for byte. */
+    fun isMobile(format: Int) = format == ETC_RGB4 || format in ETC2_RGB..ETC2_RGBA8 || astcBlock(format) != null
 
     /** ASTC block size for formats 48–59 (LDR) and 66–71 (HDR), else null. */
     fun astcBlock(format: Int): Int? = when (format) {
@@ -87,11 +96,22 @@ class TextureData internal constructor(
             region.bytes
         }
 
-    fun buffer(size: Int): ByteBuffer? {
-        val payload = region
-        if (size !in 0..payload.size) return null
-        return ByteBuffer.wrap(payload.bytes, payload.offset, size).slice()
-    }
+    /** Bytes of the largest mip, or null when the format is unknown or the payload is too short. */
+    internal val mipSize: Int?
+        get() {
+            if (width !in 1..8192 || height !in 1..8192) return null
+            fun blocks(side: Int, bytes: Int) = ((width + side - 1) / side).toLong() * ((height + side - 1) / side) * bytes
+            val size = when (format) {
+                TextureFormat.ALPHA8, TextureFormat.R8 -> blocks(1, 1)
+                TextureFormat.ARGB4444, TextureFormat.RGB565, TextureFormat.RGBA4444 -> blocks(1, 2)
+                TextureFormat.RGB24 -> blocks(1, 3)
+                TextureFormat.RGBA32, TextureFormat.ARGB32, TextureFormat.BGRA32 -> blocks(1, 4)
+                TextureFormat.DXT1, TextureFormat.BC4, TextureFormat.ETC_RGB4, TextureFormat.ETC2_RGB, TextureFormat.ETC2_RGBA1 -> blocks(4, 8)
+                TextureFormat.DXT5, TextureFormat.BC5, TextureFormat.BC7, TextureFormat.ETC2_RGBA8 -> blocks(4, 16)
+                else -> blocks(TextureFormat.astcBlock(format) ?: return null, 16)
+            }
+            return size.toInt().takeIf { size <= region.size }
+        }
 
     val isAlphaTexture: Boolean get() = ALPHA_SUFFIX.containsMatchIn(name)
     val baseName: String get() = ALPHA_SUFFIX.replace(name, "")
@@ -102,6 +122,9 @@ class TextureData internal constructor(
 }
 
 object Textures {
+    internal fun info(texture: TextureData) =
+        texture.region.let { intArrayOf(it.offset, it.size, texture.width, texture.height, texture.format) }
+
     /** Reads Texture2D [pathId] from [file]; stream data comes from [resources]. */
     fun extract(file: SerializedFile, pathId: Long, resources: Map<String, ByteArray>): TextureData? =
         extract(file, pathId, resources, emptyMap())
@@ -159,20 +182,9 @@ object Textures {
         return if (data.size - 16 >= needed) ByteRegion(data.bytes, data.offset + 16, data.size - 16) else data
     }
 
-    /** Size in bytes of mip 0 for compressed formats this app can hand to the GPU. */
-    fun compressedSize(format: Int, width: Int, height: Int): Int? {
-        TextureFormat.astcBlock(format)?.let { b -> return ((width + b - 1) / b) * ((height + b - 1) / b) * 16 }
-        val blocks = ((width + 3) / 4) * ((height + 3) / 4)
-        return when (format) {
-            TextureFormat.ETC_RGB4, TextureFormat.ETC2_RGB, TextureFormat.ETC2_RGBA1, TextureFormat.DXT1 -> blocks * 8
-            TextureFormat.ETC2_RGBA8, TextureFormat.DXT5 -> blocks * 16
-            else -> null
-        }
-    }
-
     /**
-     * Decodes uncompressed and DXT formats in software into ARGB pixels, top row first.
-     * Returns null for formats that need the GPU (ETC, ASTC).
+     * Decodes [texture] into ARGB pixels, top row first. The native library knows every format the game
+     * uses; without it (desktop tests) null is returned for ETC, ASTC and BC4 to BC7.
      */
     fun decodeSoftware(texture: TextureData): IntArray? = decodeScaled(texture, 1)
 
@@ -183,18 +195,22 @@ object Textures {
         val w = texture.width
         val h = texture.height
         if (w !in 1..8192 || h !in 1..8192 || factor !in 1..8192) return null
+        if (NativeKernels.available) {
+            val columns = maxOf(1, w / factor)
+            val out = IntArray(columns * maxOf(1, h / factor))
+            return out.takeIf { NativeKernels.readTexture(texture.region.bytes, info(texture), columns, factor, out) }
+        }
         // Bytes for four rows in stored order.
         val stride = when (texture.format) {
             TextureFormat.RGBA32, TextureFormat.ARGB32, TextureFormat.BGRA32 -> w * 16
             TextureFormat.RGB24 -> w * 12
             TextureFormat.ALPHA8, TextureFormat.R8 -> w * 4
             TextureFormat.RGB565, TextureFormat.RGBA4444, TextureFormat.ARGB4444 -> w * 8
-            TextureFormat.DXT1, TextureFormat.BC4 -> ((w + 3) / 4) * 8
-            TextureFormat.DXT5, TextureFormat.BC5, TextureFormat.BC7 -> ((w + 3) / 4) * 16
+            TextureFormat.DXT1 -> ((w + 3) / 4) * 8
+            TextureFormat.DXT5 -> ((w + 3) / 4) * 16
             else -> return null
         }
-        val nativeBc = texture.format in TextureFormat.BC7..TextureFormat.BC5
-        val blocks = texture.format == TextureFormat.DXT1 || texture.format == TextureFormat.DXT5 || nativeBc
+        val blocks = texture.format == TextureFormat.DXT1 || texture.format == TextureFormat.DXT5
         val bytes = if (blocks) ((h + 3) / 4) * stride else h * (stride / 4)
         if (texture.region.size < bytes) return null
         if (factor == 1) return decodeRows(texture, 0, h, IntArray(w * h))
@@ -205,11 +221,9 @@ object Textures {
         val sums = LongArray(width * 4)
         val rows = minOf(h, (512 * 1024 / w) / 4 * 4)
         val scratch = IntArray(w * rows)
-        val compressed = if (nativeBc && rows < h) ByteArray(rows / 4 * stride) else null
         for (start in 0 until h step rows) {
             val count = minOf(rows, h - start)
-            val strip = if (nativeBc && count < rows) IntArray(w * count) else scratch
-            val pixels = decodeRows(texture, start / 4 * stride, count, strip, compressed) ?: return null
+            val pixels = decodeRows(texture, start / 4 * stride, count, scratch) ?: return null
             for (j in count - 1 downTo 0) {
                 val y = h - start - count + j
                 val target = y / factor
@@ -238,7 +252,7 @@ object Textures {
         return out
     }
 
-    private fun decodeRows(texture: TextureData, start: Int, h: Int, out: IntArray, compressed: ByteArray? = null): IntArray? {
+    private fun decodeRows(texture: TextureData, start: Int, h: Int, out: IntArray): IntArray? {
         val w = texture.width
         val payload = texture.region
         val d = payload.bytes
@@ -248,18 +262,6 @@ object Textures {
             out[(h - 1 - y) * w + x] = argb // Unity stores rows bottom-up
         }
         when (texture.format) {
-            TextureFormat.BC4, TextureFormat.BC5, TextureFormat.BC7 -> {
-                val native = org.qaqrevival.amr.unity.NativeKernels
-                if (!native.available) return null
-                val size = ((w + 3) / 4) * ((h + 3) / 4) * if (texture.format == TextureFormat.BC4) 8 else 16
-                // JNI may copy the entire input array. Pass only the blocks being decoded.
-                val input = when {
-                    d.size == size -> d
-                    compressed?.size == size -> d.copyInto(compressed, 0, offset, offset + size)
-                    else -> d.copyOfRange(offset, offset + size)
-                }
-                if (!native.decodeBc(input, out, w, h, texture.format)) return null
-            }
             TextureFormat.RGBA32 -> {
                 for (i in 0 until w * h) {
                     val p = i * 4
@@ -384,11 +386,10 @@ object Textures {
     /** Bilinear at texel centres for half-resolution masks, matching normalized GPU UVs. */
     fun applyAlphaInPlace(color: IntArray, alpha: IntArray, width: Int, height: Int, alphaWidth: Int, alphaHeight: Int, fromAlpha: Boolean = false) {
         val shift = if (fromAlpha) 24 else 16
+        if (!fromAlpha && color.size >= 4096 && NativeKernels.available &&
+            color.size.toLong() == width.toLong() * height && alpha.size.toLong() == alphaWidth.toLong() * alphaHeight &&
+            NativeKernels.applyMask(color, alpha, width, alphaWidth)) return
         if (width == alphaWidth && height == alphaHeight) {
-            if (!fromAlpha && color.size >= 4096 && org.qaqrevival.amr.unity.NativeKernels.available &&
-                color.size.toLong() == width.toLong() * height && alpha.size.toLong() == alphaWidth.toLong() * alphaHeight) {
-                if (org.qaqrevival.amr.unity.NativeKernels.applyMask(color, alpha, width, alphaWidth)) return
-            }
             for (i in color.indices) color[i] = ((alpha[i] ushr shift) shl 24) or (color[i] and 0xffffff)
             return
         }

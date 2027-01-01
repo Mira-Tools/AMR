@@ -13,9 +13,12 @@
   - UABE / UABEA 的 `.emip` 按里面记录的文件路径和资源 ID 套用。
   - 一个名称在游戏里有多处时，先看所在文件夹，仍不能确定就询问；太多时提示放进对应名称的文件夹。
 - 散图快照应用时只移植已确认的贴图及配套透明通道。游戏更新后会重新验证目标。一个目录的同包贴图归为一个 MOD，存储空间需要计入快照大小。
-- 可导入 Android AB 和 Windows 贴图 MOD。跨平台仅移植能定位到相同游戏资源的贴图，保留 Android 的材质、脚本、骨骼与图集。Windows 的 DXT1、DXT5、BC4、BC5 和 BC7 会转换成 Android 可读的贴图。分部位应用会再次核对两端的资源归属。修改骨骼或重排图集的 PC 包、无法唯一匹配的贴图、超出内存预算的转换会报错，原包留在库里。
-- 「设置 → 资源高清化」默认开启，应用 MOD 时自动处理符合条件的贴图。关闭总开关会撤销游戏内高清并保留使用中的 MOD。可在角色页、部位页和资源包页单独关闭。总开关或角色开关重新打开时，原先关闭的部位依然关闭。要同时处理未使用 MOD 的已下载原版资源，可执行「同步全部游戏贴图」，会占用额外存储空间，可中途停止。
-- 「高清前后」独立读取未增强源图，对照同一资源的增强结果，已写入时读取实际游戏输出。可直接预览未启用的 MOD，不会因此改变选择。尺寸允许的小图可放大 2 倍，使用透明度加权插值与限幅锐化。固定像素坐标的精灵图保留尺寸，过大的贴图、共享遮罩及超出内存预算的部分会跳过。
+- 可导入 Android AB 和 Windows 贴图 MOD。跨平台仅移植能定位到相同游戏资源的贴图，保留 Android 的材质、脚本、骨骼与图集。Windows 的 DXT1、DXT5、BC4、BC5 和 BC7 会转换成游戏自己使用的 ASTC，MOD 里已是 Android 格式的贴图原样保留。分部位应用会再次核对两端的资源归属。修改骨骼或重排图集的 PC 包、无法唯一匹配的贴图、超出内存预算的转换会报错，原包留在库里。
+- 替换了贴图的立绘完整显示。游戏按原图的轮廓裁切精灵图，AMR 会让精灵图显示整张新贴图，任意同比例尺寸都可以。MOD 自带改过的精灵图时以作者的为准。
+- 「设置 → 资源高清化」默认开启，用 AI 模型把使用中的 MOD 贴图放大到最多 2 倍，最长边不超过 4096。MOD 先按原贴图生效，高清贴图在后台逐张生成，关闭游戏后自动写入。可选「质量」和「快速」两种模型。关闭总开关会撤销游戏内高清并保留使用中的 MOD。可在角色页、部位页和资源包页单独关闭，总开关或角色开关重新打开时，原先关闭的部位依然关闭。
+- 「处理更多贴图」可把范围扩大到收藏的干员、有 MOD 的干员或全部游戏贴图，开始前列出文件数、占用空间和预计时间，默认只在充电时进行，可随时停止，已完成的保留。手机较热时会暂停片刻。
+- 生成过的高清贴图按内容保存，游戏更新、切换 MOD 和预览时直接复用。占用上限和清理在「资源高清化」页。存储空间不足时 MOD 照常写入，只是不带高清贴图。
+- 「高清前后」对照同一张贴图的原图和高清结果，已写入时读取游戏里的实际文件。还没生成的可以在这里直接生成当前这一张，会显示进度。可直接预览未启用的 MOD，不会因此改变选择。图标、头像等按像素使用的贴图、没有记录尺寸的图集、共享遮罩和已经足够大的贴图保持原样。
 - 导入 zip、7z、rar、tar（含 gz、xz、zst、bz2）、文件夹或 `.ab`，导入时可改名。分卷（`.7z.001`、`.part1.rar`、`.r00`、`.z01`）一次选中全部即可，扫描和文件夹会自动找齐；藏在图片或视频后面的压缩包也能识别。压缩包直接从原位置读取，不先复制，边解压边导入，空间不够时会先说明还差多少。
 - 每个 `.ab` 自动按部位拆开，一个部位的一个版本是一个 MOD，按干员和内容类型（原皮、皮肤、动态立绘、语音等）归类；语音、名片、界面、音频等不能拆的整个存为一个版本。导入完会问一次要不要全部用上
 - 在「剧情」里按主线章节、活动、集成战略和干员密录查看 CG 与立绘。几个剧情共用的资源切换前可查看关联剧情。没有可靠名称的资源保留原文件名。
@@ -65,6 +68,22 @@
 
 ```shell
 ./gradlew :app:assembleRelease
+```
+
+高清化的引擎和模型来自 [Arknights-Mod-Tools](https://github.com/Mira-Tools/Arknights-Mod-Tools)，放在子模块 `vendor/arknights-tools`。只需要它的 `native/upscale` 和 `vendor/ncnn`：
+
+```shell
+git submodule update --init vendor/arknights-tools
+git -C vendor/arknights-tools submodule update --init --recursive vendor/ncnn
+```
+
+也可以用 `-Pamr.tools=<目录>` 指向另一份检出。引擎由 SDK 里的 CMake 和 NDK 编译。没有引擎时调试版仍可构建，高清化显示为不可用；正式版会拒绝打包。
+
+`native/` 是 Rust 库，内含 ASTC 编解码、各种贴图格式的读取和 UnityFS 的多线程压缩，构建需要 Rust 的 `aarch64-linux-android` 目标。`-Pamr.native` 会为本机编译同一个库，让测试走手机上的代码：
+
+```shell
+./gradlew :unity:test :app:testDebugUnitTest -Pamr.native
+./gradlew :unity:test -Pamr.native -Pamr.originals=<未修改的 Android 资源包目录>
 ```
 
 签名配置从 `local.properties` 或环境变量读取，共四项：`AMR_KEYSTORE_PATH`、`AMR_KEYSTORE_PASSWORD`、`AMR_KEY_ALIAS`、`AMR_KEY_PASSWORD`。
@@ -132,8 +151,8 @@ AMR 从所选客户端的资源清单、游戏 APK 和下载目录读取剧情�
 
 AMR 是社区工具，与鹰角网络无关，不提供任何游戏资源。修改游戏文件有风险，后果请自行承担。
 
-解压 7z、LZMA、XZ 使用 [sevenz-rust2](https://github.com/hasenbanck/sevenz-rust) 与 [lzma-rust2](https://github.com/hasenbanck/lzma-rust2)（Apache-2.0），Zstandard 使用 [ruzstd](https://github.com/KillingSpark/zstd-rs)（MIT）。`.emip` 的格式参考 [UABEA](https://github.com/nesrak1/UABEA)（MIT）。
+还原游戏音频用到的 Vorbis 头表转换自 [python-fsb5](https://github.com/HearthSim/python-fsb5)（MIT）。BC 贴图解码使用 [bcdec_rs](https://github.com/ScanMountGoat/image_dds)（MIT），ETC 使用 [texture2ddecoder](https://github.com/UniversalGameExtraction/texture2ddecoder)（MIT / Apache-2.0），ASTC 编解码使用 [astc-encoder](https://github.com/ARM-software/astc-encoder)（Apache-2.0）。高清化引擎使用 [ncnn](https://github.com/Tencent/ncnn)（BSD-3-Clause），模型来源见工具仓库。Spine 骨骼读取与播放为按格式自行实现。
 
-还原游戏音频用到的 Vorbis 头表转换自 [python-fsb5](https://github.com/HearthSim/python-fsb5)（MIT）。BC 贴图解码使用 [bcdec_rs](https://github.com/ScanMountGoat/image_dds)（MIT）。Spine 骨骼读取与播放为按格式自行实现。
+解压 7z、LZMA、XZ 使用 [sevenz-rust2](https://github.com/hasenbanck/sevenz-rust) 与 [lzma-rust2](https://github.com/hasenbanck/lzma-rust2)（Apache-2.0），Zstandard 使用 [ruzstd](https://github.com/KillingSpark/zstd-rs)（MIT）。`.emip` 的格式参考 [UABEA](https://github.com/nesrak1/UABEA)（MIT）。
 
 [MIT](LICENSE)

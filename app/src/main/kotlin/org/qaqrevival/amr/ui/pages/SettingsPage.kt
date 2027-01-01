@@ -64,7 +64,7 @@ fun SettingsPage() {
     var libraryRestore by remember { mutableStateOf(false) }
     var libraryDelete by remember { mutableStateOf(false) }
     var restoreAll by remember { mutableStateOf(false) }
-    var qualityAll by remember { mutableStateOf(false) }
+    val hd by amr.hd.collectAsState()
     var catalogNote by remember { mutableStateOf<String?>(null) }
     var catalogBusy by remember { mutableStateOf(false) }
     var updateNote by remember { mutableStateOf<String?>(null) }
@@ -116,9 +116,10 @@ fun SettingsPage() {
                         onCheckedChange = { amr.setTextureQuality(org.qaqrevival.amr.core.QualityScope(), it) },
                     )
                     ArrowPreference(
-                        title = stringResource(R.string.quality_all),
-                        summary = stringResource(R.string.quality_all_summary),
-                        enabled = settings.quality.enabled && !busy, onClick = { qualityAll = true },
+                        title = stringResource(R.string.hd_page_title),
+                        summary = hdStatusText(hd),
+                        endActions = { if (hd.available) EndText(stringResource(settings.hdMode.label)) },
+                        onClick = { navigator.push(Route.Hd) },
                     )
                 }
             },
@@ -325,11 +326,6 @@ fun SettingsPage() {
         }
     }
     ConfirmDialog(
-        show = qualityAll, title = stringResource(R.string.quality_all),
-        message = stringResource(R.string.quality_all_confirm),
-        onDismiss = { qualityAll = false }, onConfirm = { amr.applyAllArtwork() },
-    )
-    ConfirmDialog(
         show = clearBackups,
         title = stringResource(R.string.backups_clear_title),
         message = stringResource(R.string.backups_clear_message),
@@ -396,7 +392,7 @@ fun SettingsPage() {
 
 /** A dropdown row whose menu opens as glass over the page. */
 @Composable
-private fun Dropdown(
+internal fun Dropdown(
     title: String,
     items: List<String>,
     selected: Int,
@@ -416,6 +412,6 @@ private fun Dropdown(
 }
 
 @Composable
-private fun EndText(text: String) {
+internal fun EndText(text: String) {
     Text(text, style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantActions, maxLines = 1, modifier = Modifier.padding(end = 6.dp))
 }

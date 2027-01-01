@@ -10,11 +10,8 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.withLock
 import org.qaqrevival.amr.core.bundleWorkLock
-import org.qaqrevival.amr.unity.merge.AtlasReference
-import org.qaqrevival.amr.unity.merge.TextureCodec
-import org.qaqrevival.amr.unity.merge.Surface
+import org.qaqrevival.amr.unity.hd.HdJob
 import org.qaqrevival.amr.unity.assets.AudioEntry
-import org.qaqrevival.amr.unity.assets.AtlasReconstruction
 import org.qaqrevival.amr.unity.assets.BundleContents
 import org.qaqrevival.amr.unity.assets.FaceSet
 import org.qaqrevival.amr.unity.assets.ImageEntry
@@ -84,7 +81,6 @@ class BundleViewer private constructor(
     // The bundle cache must not pin decoded bitmaps, which can be larger than the whole pack.
     private val images = HashMap<Pair<ImageEntry, Int>, WeakReference<ImageBitmap>>()
     private val models = HashMap<SpineEntry, WeakReference<LoadedSpine>>()
-    @Volatile private var reference: WeakReference<BundleContents>? = null
 
     @Synchronized internal fun cachedImage(entry: ImageEntry, maxSide: Int) = images[entry to maxSide]?.get()
     @Synchronized internal fun cachedSpine(entry: SpineEntry) = models[entry]?.get()
@@ -102,38 +98,14 @@ class BundleViewer private constructor(
             if (detailOf == null) cachedSpine(entry)?.let { return@withLock Result.success(it) }
             val card = detailOf == null && entry.role in ANIMATED_ROLES
             val hd = !card && entry.pages.all { it == null || enhance(it) }
-            // Only the 2x path uses a reference. A large, already dense page can
-            // skip fetching and unpacking the original game bundle altogether.
-            val color = if (hd && file.original != null && AtlasReference.eligible(entry))
-                entry.pages.single()?.let { contents.texture(it.color) } else null
-            val needsReference = color != null && TextureQuality.scale(color.width, color.height, ViewerDecode.SPINE_PAGE_SIDE) == 2
-            val original = if (needsReference) originalAtlas() else null
             currentCoroutineContext().ensureActive()
-            runCatching { ViewerDecode.spine(contents, entry, media, enhance = hd, original = original, firstPage = color,
+            runCatching { ViewerDecode.spine(contents, entry, media, enhance = hd,
                 pageSide = if (card) ViewerDecode.CARD_SIDE else ViewerDecode.SPINE_PAGE_SIDE, rig = detailOf?.data) }
                 .onSuccess { model ->
-                    // A temporarily unavailable original can be retried on the next visit.
-                    if (detailOf == null && (!needsReference || original != null) && model.pages.none { it == null }) {
+                    if (detailOf == null && model.pages.none { it == null }) {
                         synchronized(this@BundleViewer) { models[entry] = WeakReference(model) }
                     }
                 }
-        }
-    }
-
-    suspend fun originalAtlas(): BundleContents? {
-        val read = file.original ?: return null
-        reference?.get()?.let { return it }
-        if (contents.spines.none(AtlasReference::eligible)) return null
-        return try {
-            val bytes = read() ?: return null
-            withContext(Dispatchers.Default) { BundleContents.preview(bytes) }
-                .also { reference = WeakReference(it) }
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (_: OutOfMemoryError) {
-            null // This optional reference must not prevent the model from opening.
-        } catch (_: Exception) {
-            null // Offline viewing and absent backups still use normal reconstruction.
         }
     }
 
@@ -173,11 +145,40 @@ object ViewerDecode {
     internal const val SPINE_PAGE_SIDE = 4096
 
     fun image(contents: BundleContents, entry: ImageEntry, maxSide: Int, media: ViewerMedia, enhance: Boolean = false): ImageBitmap? =
-        pixels(contents, entry.texture, maxSide, entry.crop, media, enhance)?.let(media::image)
+        picture(contents, entry.texture, maxSide, entry.crop, media, enhance)
+
+    /** @param enhance shows the enlarged page where one is ready, the page as it is otherwise. */
+    private fun picture(
+        contents: BundleContents, pair: TexturePair, maxSide: Int, crop: IntArray?, media: ViewerMedia,
+        enhance: Boolean, atlas: SpineAtlas? = null, page: Int = 0,
+    ): ImageBitmap? {
+        try {
+            val ready = if (enhance) enlarged(contents, pair, media, atlas, page) else null
+            val color = ready?.color ?: contents.previewTexture(pair.color, if (crop == null) maxSide else 0) ?: return null
+            val mask = if (ready != null) ready.mask else pair.alpha?.let { contents.previewTexture(it, 0) ?: return null }
+            val part = if (crop == null || ready == null) crop else IntArray(4) { (crop[it] * ready.scale).toInt() }
+            media.page(color, mask, pair.fallbackAlpha && ready == null, pair.premultiplied, maxSide, part)?.let { return it }
+            if (ready != null) return pixels(contents, pair, maxSide, crop, media, color, mask, ready.scale)?.let(media::image)
+        } catch (_: OutOfMemoryError) {
+            // The way below retries at smaller sizes.
+        }
+        return pixels(contents, pair, maxSide, crop, media)?.let(media::image)
+    }
+
+    private class Enlarged(val color: TextureData, val mask: TextureData?, val scale: Float)
+
+    private fun enlarged(contents: BundleContents, pair: TexturePair, media: ViewerMedia, atlas: SpineAtlas?, page: Int): Enlarged? {
+        val pages = media.hd ?: return null
+        if (pair.fallbackAlpha) return null
+        val color = contents.texture(pair.color) ?: return null
+        val mask = pair.alpha?.let { contents.texture(it) ?: return null }
+        val job = HdJob.of(color, mask, pair.premultiplied, mask != null, atlas, page) ?: return null
+        val packed = pages.lookup(job) ?: return null
+        return Enlarged(packed.colorTexture(color.pathId, color.name), packed.maskTexture(mask?.pathId ?: 0, color.name), packed.width.toFloat() / color.width)
+    }
 
     fun spine(contents: BundleContents, entry: SpineEntry, media: ViewerMedia, enhance: Boolean = false,
-              singlePage: ImageBitmap? = null, original: BundleContents? = null, pageSide: Int = SPINE_PAGE_SIDE,
-              firstPage: TextureData? = null, rig: SkeletonData? = null): LoadedSpine {
+              singlePage: ImageBitmap? = null, pageSide: Int = SPINE_PAGE_SIDE, rig: SkeletonData? = null): LoadedSpine {
         val atlasText = contents.textBytes(entry.atlas)?.toString(Charsets.UTF_8) ?: error("No atlas")
         val atlas = SpineAtlas.parse(atlasText)
         val data = rig ?: run {
@@ -191,20 +192,15 @@ object ViewerDecode {
             listOf(singlePage)
         } else atlas.pages.indices.map { i ->
             val pair = entry.pages.getOrNull(i) ?: return@map null
-            val texture = firstPage?.takeIf { i == 0 } ?: contents.previewTexture(pair.color, pageSide) ?: return@map null
-            // Above 2048 the quality pass always keeps the original.
-            if (pair.alpha == null && maxOf(texture.width, texture.height) in 2049..pageSide) {
-                media.atlasPage(texture, pair.premultiplied)?.let { return@map it }
-            }
-            pixels(contents, pair, pageSide, null, media, enhance, atlas, i, entry, original, texture)?.let(media::image)
+            picture(contents, pair, pageSide, null, media, enhance, atlas, i)
         }
         return LoadedSpine(entry, data, pages)
     }
 
+    /** @param texture stands in for the page, with [coverage] for its mask, [scale] times as wide. */
     fun pixels(
         contents: BundleContents, pair: TexturePair, maxSide: Int, crop: IntArray?, media: ViewerMedia,
-        enhance: Boolean = false, atlas: SpineAtlas? = null, page: Int = 0,
-        spine: SpineEntry? = null, original: BundleContents? = null, texture: TextureData? = null,
+        texture: TextureData? = null, coverage: TextureData? = null, scale: Float = 1f,
     ): Pixels? {
         val heap = Runtime.getRuntime()
         val room = heap.maxMemory() - heap.totalMemory() + heap.freeMemory()
@@ -214,19 +210,20 @@ object ViewerDecode {
             else -> Int.MAX_VALUE
         }
         fun decode(limit: Int): Pixels? = try {
-            decodePixels(contents, pair, maxSide, crop, media, enhance, atlas, page, spine, original, limit, texture)
+            decodePixels(contents, pair, maxSide, crop, media, limit, texture, coverage, scale)
         } catch (_: OutOfMemoryError) {
             null // Unwind the full-resolution attempt before retrying at a smaller size.
         }
         decode(cap)?.let { return it }
         if (cap > 1536 && (maxSide > 1536 || crop != null)) decode(1536)?.let { return it }
-        return if (cap > 768 && (maxSide > 768 || crop != null || enhance)) decode(768) else null
+        return if (cap > 768 && (maxSide > 768 || crop != null)) decode(768) else null
     }
 
     private fun decodePixels(
-        contents: BundleContents, pair: TexturePair, maxSide: Int, crop: IntArray?, media: ViewerMedia,
-        enhance: Boolean, atlas: SpineAtlas?, page: Int, spine: SpineEntry?, original: BundleContents?, limit: Int, texture: TextureData?,
+        contents: BundleContents, pair: TexturePair, maxSide: Int, area: IntArray?, media: ViewerMedia,
+        limit: Int, texture: TextureData?, coverage: TextureData?, scale: Float,
     ): Pixels? {
+        val crop = area?.let { part -> IntArray(4) { (part[it] * scale).toInt() } }
         val color = texture ?: contents.previewTexture(pair.color, if (crop == null) minOf(limit, maxSide) else 0) ?: return null
         val side = minOf(limit, if (crop != null) {
             val extent = maxOf(color.width, color.height)
@@ -236,25 +233,13 @@ object ViewerDecode {
         val argb = pixels.argb
         val mask = pair.alpha?.takeUnless { pair.fallbackAlpha && argb.any { pixel -> pixel ushr 24 != 255 } }
         if (mask != null) {
-            val alpha = contents.previewTexture(mask, side)?.let { media.decode(it, side) } ?: return null
+            val alpha = (coverage ?: contents.previewTexture(mask, side))?.let { media.decode(it, side) } ?: return null
             Textures.applyAlphaInPlace(argb, alpha.argb, pixels.width, pixels.height, alpha.width, alpha.height)
         }
         // Materials do not say reliably whether colours are premultiplied: battle models are,
         // base models and animated artwork mostly are not. The pixels themselves tell.
         val premultiplied = pair.premultiplied && looksPremultiplied(argb)
-        fun finish(w: Int, h: Int, data: IntArray): Pixels {
-            if (!enhance || limit != Int.MAX_VALUE) return Pixels(w, h, data, premultiplied)
-            val factor = TextureQuality.scale(w, h, maxSide)
-            if (maxSide < 1024 || factor == 0 || maxOf(color.width, color.height) > side) return Pixels(w, h, data, premultiplied)
-            val enhanced = if (atlas != null) AtlasReconstruction.enhance(data, w, h, factor, premultiplied, atlas, page)
-                else TextureQuality.enhance(data, w, h, factor, premultiplied)
-            if (atlas != null && factor == 2 && spine != null && original != null) {
-                val codec = TextureCodec { t -> media.decode(t, maxOf(t.width, t.height))?.argb }
-                AtlasReference.restore(Surface(w, h, data, premultiplied),
-                    Surface(w*2, h*2, enhanced, premultiplied), atlas, spine, original, codec)
-            }
-            return Pixels(w * factor, h * factor, enhanced, premultiplied)
-        }
+        fun finish(w: Int, h: Int, data: IntArray) = Pixels(w, h, data, premultiplied)
         if (crop == null) return finish(pixels.width, pixels.height, argb)
         val sx = pixels.width.toFloat() / color.width
         val sy = pixels.height.toFloat() / color.height

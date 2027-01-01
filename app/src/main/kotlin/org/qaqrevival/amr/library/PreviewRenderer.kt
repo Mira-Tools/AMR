@@ -1,15 +1,12 @@
 package org.qaqrevival.amr.library
 
 import android.graphics.Bitmap
-import android.opengl.EGL14
-import android.opengl.EGLConfig
-import android.opengl.GLES30
 import androidx.compose.ui.graphics.asAndroidBitmap
 import org.qaqrevival.amr.unity.assets.BundleContents
 import org.qaqrevival.amr.unity.assets.ClassId
+import org.qaqrevival.amr.unity.assets.Raster
 import org.qaqrevival.amr.unity.assets.SpineRole
 import org.qaqrevival.amr.unity.assets.TextureData
-import org.qaqrevival.amr.unity.assets.TextureFormat
 import org.qaqrevival.amr.unity.assets.Textures
 import org.qaqrevival.amr.unity.assets.resourceMap
 import org.qaqrevival.amr.unity.bundle.BundleFile
@@ -19,14 +16,9 @@ import org.qaqrevival.amr.viewer.SpineSnapshot
 import org.qaqrevival.amr.viewer.ViewerDecode
 import org.qaqrevival.amr.viewer.Pixels
 import org.qaqrevival.amr.viewer.ViewerMedia
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
-import java.nio.FloatBuffer
 
 /**
- * Renders previews of what bundles show. Uncompressed and DXT textures are decoded in
- * software; ETC and ASTC (what Android builds use) go through the GPU, which every device
- * since OpenGL ES 3.0 can decode.
+ * Renders previews of what bundles show.
  */
 object PreviewRenderer {
     private const val MAX_SIDE = 1280
@@ -117,33 +109,14 @@ object PreviewRenderer {
      * [maxSide] on its longer side.
      */
     fun decodeRaw(texture: TextureData, maxSide: Int): Pixels? {
-        if (maxSide <= 0 || texture.width !in 1..8192 || texture.height !in 1..8192 ||
-            texture.width.toLong() * texture.height > 32_000_000) return null
-        org.qaqrevival.amr.unity.merge.sampleRgba(texture, maxSide)?.let { return Pixels(it.w, it.h, it.data) }
-        if (texture.width.toLong() * texture.height > org.qaqrevival.amr.unity.assets.TextureQuality.MAX_PIXELS &&
-            maxSide > 1536) return null
-        val factor = (maxOf(texture.width, texture.height) - 1) / maxSide + 1
-        Textures.decodeScaled(texture, factor)?.let {
-            return Pixels(maxOf(1, texture.width / factor), maxOf(1, texture.height / factor), it)
+        if (maxSide <= 0 || texture.width !in 1..8192 || texture.height !in 1..8192) return null
+        val side = maxOf(texture.width, texture.height)
+        val step = maxOf(1, side / maxSide)
+        if (side <= step * maxSide) return Textures.decodeScaled(texture, step)?.let {
+            Pixels(maxOf(1, texture.width / step), maxOf(1, texture.height / step), it)
         }
-        val internal = glFormat(texture.format) ?: return null
-        val size = Textures.compressedSize(texture.format, texture.width, texture.height) ?: return null
-        val data = texture.buffer(size) ?: return null
-        return runCatching { GpuDecoder.decode(internal, texture.width, texture.height, data, maxSide) }.getOrNull()
-    }
-
-    private fun glFormat(format: Int): Int? = when (format) {
-        TextureFormat.ETC_RGB4, TextureFormat.ETC2_RGB -> 0x9274
-        TextureFormat.ETC2_RGBA1 -> 0x9276
-        TextureFormat.ETC2_RGBA8 -> 0x9278
-        else -> when (TextureFormat.astcBlock(format)) {
-            4 -> 0x93B0
-            5 -> 0x93B2
-            6 -> 0x93B4
-            8 -> 0x93B7
-            10 -> 0x93BB
-            12 -> 0x93BD
-            else -> null
+        return Raster.read(texture, step = step)?.use { read ->
+            read.fitting(maxSide).use { Pixels(it.width, it.height, it.pixels()) }
         }
     }
 
@@ -158,121 +131,5 @@ object PreviewRenderer {
         a.getPixels(m, 0, w, 0, 0, w, h)
         for (i in c.indices) c[i] = (((m[i] shr 16) and 0xFF) shl 24) or (c[i] and 0xFFFFFF)
         return Bitmap.createBitmap(c, w, h, Bitmap.Config.ARGB_8888)
-    }
-
-    private object GpuDecoder {
-        private const val VERTEX = """#version 300 es
-in vec2 aPos;
-out vec2 vUv;
-void main() { vUv = aPos * 0.5 + 0.5; gl_Position = vec4(aPos, 0.0, 1.0); }"""
-        private const val FRAGMENT = """#version 300 es
-precision highp float;
-uniform sampler2D uTex;
-in vec2 vUv;
-out vec4 color;
-void main() { color = texture(uTex, vUv); }"""
-
-        @Synchronized
-        fun decode(internalFormat: Int, width: Int, height: Int, data: ByteBuffer, maxSide: Int): Pixels? {
-            val display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
-            val version = IntArray(2)
-            if (!EGL14.eglInitialize(display, version, 0, version, 1)) return null
-            val attributes = intArrayOf(
-                EGL14.EGL_RENDERABLE_TYPE, 0x40, // EGL_OPENGL_ES3_BIT_KHR
-                EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
-                EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8,
-                EGL14.EGL_NONE,
-            )
-            val configs = arrayOfNulls<EGLConfig>(1)
-            val count = IntArray(1)
-            if (!EGL14.eglChooseConfig(display, attributes, 0, configs, 0, 1, count, 0) || count[0] == 0) return null
-            val context = EGL14.eglCreateContext(display, configs[0], EGL14.EGL_NO_CONTEXT, intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE), 0)
-            val surface = EGL14.eglCreatePbufferSurface(display, configs[0], intArrayOf(EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE), 0)
-            try {
-                if (!EGL14.eglMakeCurrent(display, surface, surface, context)) return null
-                val scale = minOf(1f, maxSide.toFloat() / maxOf(width, height))
-                val outW = (width * scale).toInt().coerceAtLeast(1)
-                val outH = (height * scale).toInt().coerceAtLeast(1)
-
-                val ids = IntArray(2)
-                GLES30.glGenTextures(2, ids, 0)
-                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, ids[0])
-                GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
-                GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
-                GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 1)
-                GLES30.glCompressedTexImage2D(GLES30.GL_TEXTURE_2D, 0, internalFormat, width, height, 0, data.remaining(), data)
-                if (GLES30.glGetError() != GLES30.GL_NO_ERROR) return null
-
-                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, ids[1])
-                GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA8, outW, outH, 0, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null)
-                val fbo = IntArray(1)
-                GLES30.glGenFramebuffers(1, fbo, 0)
-                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo[0])
-                GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_TEXTURE_2D, ids[1], 0)
-                if (GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER) != GLES30.GL_FRAMEBUFFER_COMPLETE) return null
-
-                val program = program() ?: return null
-                GLES30.glUseProgram(program)
-                GLES30.glViewport(0, 0, outW, outH)
-                GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, ids[0])
-                GLES30.glUniform1i(GLES30.glGetUniformLocation(program, "uTex"), 0)
-                val quad: FloatBuffer = ByteBuffer.allocateDirect(8 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
-                    .put(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)).apply { position(0) }
-                val location = GLES30.glGetAttribLocation(program, "aPos")
-                GLES30.glEnableVertexAttribArray(location)
-                GLES30.glVertexAttribPointer(location, 2, GLES30.GL_FLOAT, false, 0, quad)
-                GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
-
-                val out = IntArray(outW * outH)
-                GLES30.glReadPixels(0, 0, outW, outH, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, java.nio.IntBuffer.wrap(out))
-                if (GLES30.glGetError() != GLES30.GL_NO_ERROR) return null
-                GLES30.glDeleteFramebuffers(1, fbo, 0)
-                GLES30.glDeleteTextures(2, ids, 0)
-                GLES30.glDeleteProgram(program)
-
-                // Unity rows are bottom-up and glReadPixels returns bottom-up: the first row read is the
-                // last row of the picture.
-                fun argb(p: Int) = (p and 0xff00ff00.toInt()) or (p ushr 16 and 255) or ((p and 255) shl 16)
-                for (y in 0 until (outH + 1) / 2) {
-                    val top = y * outW
-                    val bottom = (outH - 1 - y) * outW
-                    for (x in 0 until outW) {
-                        val first = out[top + x]
-                        out[top + x] = argb(out[bottom + x])
-                        out[bottom + x] = argb(first)
-                    }
-                }
-                return Pixels(outW, outH, out)
-            } finally {
-                EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
-                EGL14.eglDestroySurface(display, surface)
-                EGL14.eglDestroyContext(display, context)
-                EGL14.eglTerminate(display)
-            }
-        }
-
-        private fun program(): Int? {
-            fun shader(type: Int, source: String): Int {
-                val id = GLES30.glCreateShader(type)
-                GLES30.glShaderSource(id, source)
-                GLES30.glCompileShader(id)
-                val status = IntArray(1)
-                GLES30.glGetShaderiv(id, GLES30.GL_COMPILE_STATUS, status, 0)
-                return if (status[0] == 0) 0 else id
-            }
-            val vs = shader(GLES30.GL_VERTEX_SHADER, VERTEX)
-            val fs = shader(GLES30.GL_FRAGMENT_SHADER, FRAGMENT)
-            if (vs == 0 || fs == 0) return null
-            val id = GLES30.glCreateProgram()
-            GLES30.glAttachShader(id, vs)
-            GLES30.glAttachShader(id, fs)
-            GLES30.glLinkProgram(id)
-            val status = IntArray(1)
-            GLES30.glGetProgramiv(id, GLES30.GL_LINK_STATUS, status, 0)
-            GLES30.glDeleteShader(vs)
-            GLES30.glDeleteShader(fs)
-            return if (status[0] == 0) null else id
-        }
     }
 }

@@ -2,6 +2,7 @@
 <resources>
     <string name="action_stop">停止</string>
     <string name="stopping">正在完成目前檔案…</string>
+    <string name="stopped">已停止，已完成的部分會保留。</string>
     <string name="cause_damaged">檔案損壞或不完整，請重新下載。</string>
     <string name="cause_encrypted">檔案被作者加密，無法開啟。請向作者索取未加密的版本。</string>
     <string name="cause_platform">這是其他平台的資源，只能使用 Android 和 Windows 的資源。</string>
@@ -34,9 +35,8 @@
     <string name="replaced_restore">放回</string>
     <string name="replaced_delete_all">全部刪除</string>
     <string name="replaced_delete_message">可釋放 %1$s，刪除後無法復原。</string>
-    <string name="replaced_restored">%1$s 已放回 MOD 庫</string>
-    <string name="settings_keep_backups">保留的舊版原始檔案</string>
-    <string name="settings_keep_backups_summary">遊戲更新後每個檔案保留的份數</string>
+    <string name="settings_keep_backups">保留舊的原版備份</string>
+    <string name="settings_keep_backups_summary">遊戲更新後每個檔案保留幾份</string>
     <plurals name="replaced_delete_title">
         <item quantity="other">刪除 %1$d 個版本？</item>
     </plurals>

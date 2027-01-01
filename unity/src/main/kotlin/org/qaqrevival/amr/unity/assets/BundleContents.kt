@@ -205,7 +205,8 @@ class BundleContents private constructor(
         private class Tex(val ref: ObjectRef, val name: String, val width: Int, val height: Int)
         /** @param straight the material's shader takes straight alpha (`_StraightAlphaInput` set). */
         private class Mat(val name: String, val main: ObjectRef?, val alpha: ObjectRef?, val straight: Boolean)
-        private class Sprite(val ref: ObjectRef, val name: String, val texture: ObjectRef?, val alpha: ObjectRef?, val rect: FloatArray, val fullRect: FloatArray)
+        /** [rect] is in pixels of the page, which has [scale] of them for each one the sprite is measured in. */
+        private class Sprite(val ref: ObjectRef, val name: String, val texture: ObjectRef?, val alpha: ObjectRef?, val rect: FloatArray, val scale: Float)
         private class SkelAsset(val ref: ObjectRef, val name: String, val skel: ObjectRef?, val atlases: List<ObjectRef>, val scale: Float)
         /**
          * The camera of animated artwork: [size] is half its height in world units; it renders into
@@ -412,11 +413,10 @@ class BundleContents private constructor(
                         ClassId.SPRITE -> {
                             val rd = v.map("m_RD")
                             val tr = rd?.map("textureRect")
-                            val r = v.map("m_Rect")
+                            val scale = rd.f("downscaleMultiplier").takeIf { it > 0f } ?: 1f
                             sprites += Sprite(
                                 self, v.string("m_Name"), ref(rd?.map("texture")), ref(rd?.map("alphaTexture")),
-                                floatArrayOf(tr.f("x"), tr.f("y"), tr.f("width"), tr.f("height")),
-                                floatArrayOf(r.f("x"), r.f("y"), r.f("width"), r.f("height")),
+                                floatArrayOf(tr.f("x") * scale, tr.f("y") * scale, tr.f("width") * scale, tr.f("height") * scale), scale,
                             )
                         }
                         ClassId.AUDIO_CLIP -> sounds += AudioEntry(
@@ -600,6 +600,7 @@ class BundleContents private constructor(
             val animated = spines.any { it.role == SpineRole.DYNAMIC || it.role == SpineRole.ENTRANCE || it.role == SpineRole.PORTRAIT }
             val images = ArrayList<ImageEntry>()
             val spriteImage = HashMap<ObjectRef, ImageEntry>()
+            val imageScale = HashMap<ImageEntry, Float>()
             for (tex in textures.values) {
                 if (tex.ref in spineTextures || tex.ref in isAlpha) continue
                 val pair = TexturePair(tex.ref, alphaOf[tex.ref])
@@ -617,6 +618,7 @@ class BundleContents private constructor(
                         val alpha = spriteAlphas[s.ref] ?: pair.alpha
                         val image = ImageEntry(s.name, TexturePair(tex.ref, alpha), w, h, intArrayOf(s.rect[0].toInt(), top, w, h), true)
                         spriteImage[s.ref] = image
+                        imageScale[image] = s.scale
                         images += image
                     }
                 } else {
@@ -625,7 +627,10 @@ class BundleContents private constructor(
                     val texture = if (alpha == null && tex.ref in fallback) TexturePair(tex.ref, fallback[tex.ref], fallbackAlpha = true)
                         else TexturePair(tex.ref, alpha)
                     val image = ImageEntry(sprite?.name ?: tex.name, texture, tex.width, tex.height, null, primary)
-                    sprite?.let { spriteImage[it.ref] = image }
+                    sprite?.let {
+                        spriteImage[it.ref] = image
+                        imageScale[image] = it.scale
+                    }
                     images += image
                 }
             }
@@ -667,7 +672,9 @@ class BundleContents private constructor(
                 // With no face region every sprite is a complete expression, including the first.
                 val expressions = (if (parts.isEmpty()) members else members.filter { it !== body })
                     .sortedBy { it.label.toIntOrNull() ?: Int.MAX_VALUE }
-                faces += FaceSet(label, body.image, expressions, pos.f("x"), pos.f("y"), size.f("x"), size.f("y"))
+                // The game measures the face in units of the body's sprite, whatever resolution its page has.
+                val scale = imageScale[body.image] ?: 1f
+                faces += FaceSet(label, body.image, expressions, pos.f("x") * scale, pos.f("y") * scale, size.f("x") * scale, size.f("y") * scale)
                 inFaces += members.map { it.image }
             }
             images.removeAll { it in inFaces }

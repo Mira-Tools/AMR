@@ -109,10 +109,21 @@ interface AmrController {
     fun repair()
     fun restoreAll()
     fun setTextureQuality(scope: org.qaqrevival.amr.core.QualityScope, enabled: Boolean)
-    fun applyAllArtwork()
-    fun stopArtwork()
     /** Ends the running operation where it allows it. What is done stays. */
     fun stop()
+
+    // ---- enlarged artwork ----------------------------------------------------------------------
+    val hd: StateFlow<org.qaqrevival.amr.hd.HdStatus>
+    fun setHdMode(mode: org.qaqrevival.amr.hd.HdMode)
+    fun setHdCacheLimit(gigabytes: Int)
+    suspend fun hdCacheSize(): Long
+    suspend fun clearHdCache()
+    /** What enlarging [scope] would take; a failure when the game cannot be read. */
+    suspend fun hdEstimate(scope: org.qaqrevival.amr.hd.HdScope): Result<org.qaqrevival.amr.hd.HdEstimate>
+    fun startHd(scope: org.qaqrevival.amr.hd.HdScope, charging: Boolean)
+    fun stopHd()
+    /** Computes one page ahead of everything else, for someone who looks at it. */
+    suspend fun enlarge(job: org.qaqrevival.amr.unity.hd.HdJob, progress: (Float) -> Unit): Result<Unit>
 
     // ---- library -------------------------------------------------------------------------------
     fun upgradeLibrary()

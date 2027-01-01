@@ -243,9 +243,6 @@ object Lz4 {
             dst.copyOf(encode(src, offset, length, dst, table))
 
         fun compressIfSmaller(src: ByteArray, offset: Int, length: Int): ByteArray? {
-            if (length in 65536..131072 && org.qaqrevival.amr.unity.NativeKernels.available) {
-                return org.qaqrevival.amr.unity.NativeKernels.compressBlock(src, offset, length)
-            }
             val count = encode(src, offset, length, dst, table)
             return if (count < length) dst.copyOf(count) else null
         }

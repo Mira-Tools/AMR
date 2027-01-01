@@ -8,6 +8,7 @@ import org.junit.rules.TemporaryFolder
 import org.qaqrevival.amr.unity.assets.BundleContents
 import org.qaqrevival.amr.unity.assets.ClassId
 import org.qaqrevival.amr.unity.assets.ParsedObject
+import org.qaqrevival.amr.unity.assets.Raster
 import org.qaqrevival.amr.unity.assets.SpineRole
 import org.qaqrevival.amr.unity.assets.TextureFormat
 import org.qaqrevival.amr.unity.assets.Textures
@@ -45,7 +46,7 @@ class LooseTargetsTest {
 
     private fun samples(platform: Int = 13): List<File> {
         val folder = System.getProperty("amr.samples")?.let(::File)
-        assumeTrue("set -Pamr.samples", folder != null)
+        assumeTrue("set -Pamr.samples and -Pamr.native", folder != null && Raster.available)
         return folder!!.walk().filter { it.extension == "ab" }.toList().filter { platform(it) == platform }
             .also { assumeTrue("needs bundles of platform $platform", it.isNotEmpty() || platform != 13) }
     }
@@ -57,10 +58,22 @@ class LooseTargetsTest {
         if (sf.targetPlatform != 13) node.data = sf.also { it.targetPlatform = 13 }.write()
     }
 
+    /** As smooth as artwork is, so that what the compression costs stays small beside a mistake. */
     private fun pixels(w: Int, h: Int, seed: Int) = LooseArtwork.Pixels(w, h, IntArray(w * h) { i ->
-        val a = if (i % 11 == 0) 0 else 128 + (i / w + seed) % 128
-        (a shl 24) or if (a == 0) 0 else ((i * 7 + seed) and 0x7F7F7F)
+        val x = i % w * 255 / w
+        val y = i / w * 255 / h
+        val a = 128 + (x + seed) % 128 * 127 / 128
+        (a shl 24) or (x shl 16) or (y shl 8) or (255 - (x + y) / 2)
     })
+
+    /** The mean difference of one channel. */
+    private class Error {
+        private var sum = 0L
+        private var count = 0L
+        fun add(a: Int, b: Int) { sum += kotlin.math.abs(a - b); count++ }
+        fun colour(a: Int, b: Int) = intArrayOf(16, 8, 0).forEach { add(a shr it and 255, b shr it and 255) }
+        val mean: Double get() = if (count == 0L) 0.0 else sum.toDouble() / count
+    }
 
     @Test fun picturesGoToTheTextureOrSpriteTheyAreNamedAfter() {
         var whole = 0
@@ -86,13 +99,15 @@ class LooseTargetsTest {
                 val stride = result.texture(image.texture.color)!!.width
                 val mask = image.texture.alpha?.takeIf { it.pathId in ids }?.let { Textures.decodeSoftware(result.texture(it)!!)!! }
                 val crop = image.crop
+                val error = Error()
                 for (y in 0 until image.height step 3) for (x in 0 until image.width step 3) {
                     val at = ((crop?.get(1) ?: 0) + y) * stride + (crop?.get(0) ?: 0) + x
                     val want = expected[y * image.width + x]
-                    assertEquals(want and 0xFFFFFF, colour[at] and 0xFFFFFF)
-                    if (image.texture.alpha == null) assertEquals(want ushr 24, colour[at] ushr 24)
-                    else if (mask != null) assertEquals(want ushr 24, mask[at] shr 16 and 255)
+                    error.colour(want, colour[at])
+                    if (image.texture.alpha == null) error.add(want ushr 24, colour[at] ushr 24)
+                    else if (mask != null) error.add(want ushr 24, mask[at] shr 16 and 255)
                 }
+                assertTrue("${error.mean}", error.mean < 2)
                 if (crop == null) whole++ else sheets++
             }
         }
@@ -131,15 +146,18 @@ class LooseTargetsTest {
             val tex = BundleContents.read(BundleFile.read(bytes)).texture(org.qaqrevival.amr.unity.assets.ObjectRef(0, id))!!
             val after = Textures.decodeSoftware(tex)!!
             val top = tex.height - 20 - 40
+            val outside = Error()
+            val within = Error()
             for (y in 0 until tex.height) for (x in 0 until tex.width) {
                 val inside = x in 10 until 70 && y in top until top + 40
                 val p = after[y * tex.width + x]
-                if (!inside) assertEquals(before[y * tex.width + x] and 0xFFFFFF, p and 0xFFFFFF)
+                if (!inside) outside.colour(before[y * tex.width + x], p)
                 else {
-                    assertEquals((x - 10 + 4).toDouble(), (p shr 8 and 255).toDouble(), 1.0)
-                    assertEquals((y - top + 50 - 6 - 40).toDouble(), (p and 255).toDouble(), 1.0)
+                    within.add(x - 10 + 4, p shr 8 and 255)
+                    within.add(y - top + 50 - 6 - 40, p and 255)
                 }
             }
+            assertTrue("${outside.mean} ${within.mean}", outside.mean < 2 && within.mean < 2)
             return
         }
         assumeTrue("no sprite without a mask among the samples", false)

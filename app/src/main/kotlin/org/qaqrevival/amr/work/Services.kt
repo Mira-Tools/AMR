@@ -69,8 +69,11 @@ class OperationService : Service() {
         return START_NOT_STICKY
     }
 
+    /** The system's daily time for this kind of service is over. Files are written in seconds, so what is under way
+     * may finish in the background; long work is not done here. */
     override fun onTimeout(startId: Int, fgsType: Int) {
         AmrApplication.graph.operations.stop()
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
@@ -87,11 +90,13 @@ class NotificationActionReceiver : BroadcastReceiver() {
             Notifications.cancel(context, Notifications.ID_UPDATE)
             UpdateCheckWorker.repairNow(context)
         } else if (intent.action == ACTION_STOP) AmrApplication.graph.operations.stop()
+        else if (intent.action == ACTION_STOP_HD) AmrApplication.graph.hd.stop()
     }
 
     companion object {
         const val ACTION_STOP = "org.qaqrevival.amr.action.NOTIFICATION_STOP"
         const val ACTION_REPAIR = "org.qaqrevival.amr.action.NOTIFICATION_REPAIR"
+        const val ACTION_STOP_HD = "org.qaqrevival.amr.action.NOTIFICATION_STOP_HD"
     }
 }
 

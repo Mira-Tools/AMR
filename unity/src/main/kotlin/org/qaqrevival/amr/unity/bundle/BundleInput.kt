@@ -1,5 +1,6 @@
 package org.qaqrevival.amr.unity.bundle
 
+import org.qaqrevival.amr.unity.NativeKernels
 import org.qaqrevival.amr.unity.compress.Codecs
 import org.qaqrevival.amr.unity.compress.CompressionType
 import org.qaqrevival.amr.unity.compress.Lz4
@@ -28,6 +29,9 @@ internal class BundleInput private constructor(
         if (it > Int.MAX_VALUE) throw UnityFormatException("Bundle too large")
         it.toInt()
     }, scratch = scratch)
+
+    /** The complete archive when it is in memory and blocks can be unpacked side by side. */
+    fun whole(): ByteArray? = bytes?.takeIf { blocks == null && NativeKernels.available }
 
     // Three bounded C strings (16, 64, 64), fixed fields and 16-byte alignment.
     fun header() = ByteReader(bytes ?: ByteArray(minOf(256, size)).also { copy(0, it, 0, it.size) })

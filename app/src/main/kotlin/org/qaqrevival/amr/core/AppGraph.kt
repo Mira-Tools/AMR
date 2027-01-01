@@ -49,15 +49,19 @@ class AppGraph(val app: Application) {
     val parts by lazy { org.qaqrevival.amr.library.PartCatalog(File(app.cacheDir, "parts")) }
     val backups by lazy { BackupStore(File(storage, "backups")) }
     val applied = AppliedStore(app)
-    val media by lazy { org.qaqrevival.amr.library.AndroidViewerMedia(app) }
+    val hd = org.qaqrevival.amr.hd.HdRunner(
+        org.qaqrevival.amr.hd.AppHdHost(app, this), org.qaqrevival.amr.hd.HdClient(app), org.qaqrevival.amr.BuildConfig.HD_MODELS,
+        File(app.filesDir, "state/hd-queue.json"), { settings.current.hdCacheGb },
+    ) { storage }
+    val media by lazy { org.qaqrevival.amr.library.AndroidViewerMedia(app, hd.store) }
     val engine by lazy {
         ApplyEngine(library, backups, applied, log, codecProvider = {
             val stock = app.assets.open("stock_pc.bin").use { org.qaqrevival.amr.unity.assets.StockTextures(it.readBytes()) }
             val png by lazy { app.assets.open("stock_png.bin").use { org.qaqrevival.amr.library.PngStock(it.readBytes()) } }
-            org.qaqrevival.amr.unity.merge.TextureCodec(stock, { bundle, key, pixels -> png.matches(bundle, key, pixels) }) { texture ->
+            org.qaqrevival.amr.unity.merge.TextureCodec(stock, { bundle, key, pixels -> png.matches(bundle, key, pixels) }, hd.store) { texture ->
                 media.decode(texture, maxOf(texture.width, texture.height))?.argb
             }
-        }, qualityProvider = settings::readQuality, texts = ContextTexts(app))
+        }, qualityProvider = settings::readQuality, texts = ContextTexts(app), hdModel = { hd.store.model() })
     }
     val upgrade by lazy {
         LibraryUpgrade(library, File(app.filesDir, "state/mods.json"), File(storage, "library-backup"), log, engine::rewriteLayers)

@@ -31,6 +31,10 @@ import org.qaqrevival.amr.engine.AppliedState
 import org.qaqrevival.amr.engine.UpdateReport
 import org.qaqrevival.amr.game.GameIndex
 import org.qaqrevival.amr.game.GameServer
+import org.qaqrevival.amr.hd.HdEstimate
+import org.qaqrevival.amr.hd.HdFigures
+import org.qaqrevival.amr.hd.HdMode
+import org.qaqrevival.amr.hd.HdScope
 import org.qaqrevival.amr.game.GameStatus
 import org.qaqrevival.amr.library.ImportItem
 import org.qaqrevival.amr.library.ImportSource
@@ -251,7 +255,7 @@ class GraphController(private val graph: AppGraph) : AmrController {
                     still = info.previews.firstOrNull { it.startsWith("render") }?.let { graph.library.previewOf(info.id, it) },
                     original = file.logical?.let { logical -> suspend {
                         withContext(Dispatchers.IO) {
-                            val session = graph.games.session()
+                            val session = graph.games.current()
                             session.index.resolve(logical)?.takeIf { it.size <= 48L * 1024 * 1024 }?.let { pristine(session, it) }
                         }
                     } }) {
@@ -261,7 +265,7 @@ class GraphController(private val graph: AppGraph) : AmrController {
         }
         target.startsWith(ViewerTarget.GAME) -> gameFiles(target.removePrefix(ViewerTarget.GAME))
         target.startsWith(ViewerTarget.BUNDLE) -> {
-            val session = graph.games.session()
+            val session = graph.games.current()
             val info = session.index.resolve(target.removePrefix(ViewerTarget.BUNDLE))
             withContext(Dispatchers.IO) {
                 listOfNotNull(info?.takeIf { session.originals.has(it) }?.let { found ->
@@ -274,7 +278,7 @@ class GraphController(private val graph: AppGraph) : AmrController {
             }
         }
         target.startsWith(ViewerTarget.BEFORE) -> {
-            val session = graph.games.session()
+            val session = graph.games.current()
             val logical = target.removePrefix(ViewerTarget.BEFORE)
             listOfNotNull(session.index.resolve(logical)?.let { info ->
                 ViewerFile("before/$logical", logical, ContentTypes.classify(logical), info.size) {
@@ -283,7 +287,7 @@ class GraphController(private val graph: AppGraph) : AmrController {
             })
         }
         target.startsWith(ViewerTarget.ORIGINAL) -> {
-            val session = graph.games.session()
+            val session = graph.games.current()
             val info = session.index.resolve(target.removePrefix(ViewerTarget.ORIGINAL))
             withContext(Dispatchers.IO) {
                 listOfNotNull(info?.takeIf { session.originals.has(it) }?.let { found ->
@@ -347,7 +351,7 @@ class GraphController(private val graph: AppGraph) : AmrController {
 
     /** The game's bundles of one operator, in the order the viewer lists them. */
     private suspend fun gameFiles(operatorId: String): List<ViewerFile> {
-        val session = graph.games.session()
+        val session = graph.games.current()
         return gameInfos(session, operatorId).map { (logical, info) ->
             ViewerFile("game/$logical", logical, ContentTypes.classify(logical), info.size, gameEdits(session, info),
                 revision = info.md5) {
@@ -511,6 +515,7 @@ class GraphController(private val graph: AppGraph) : AmrController {
     }
 
     override fun refresh() {
+        graph.games.invalidate()
         scope.launch {
             graph.games.refresh()
             graph.operations.checkForUpdates()
@@ -521,9 +526,46 @@ class GraphController(private val graph: AppGraph) : AmrController {
     override fun repair() = graph.operations.repair()
     override fun restoreAll() = graph.operations.restoreAll()
     override fun setTextureQuality(scope: QualityScope, enabled: Boolean) = graph.operations.setTextureQuality(scope, enabled)
-    override fun applyAllArtwork() = graph.operations.applyAllArtwork()
-    override fun stopArtwork() = graph.operations.stopArtwork()
     override fun stop() = graph.operations.stop()
+
+    override val hd get() = graph.hd.status
+    override fun setHdMode(mode: HdMode) {
+        scope.launch {
+            graph.settings.setHdMode(mode)
+            // Pages of the other model stay until the new ones are there.
+            runCatching { graph.hd.resume() }
+        }
+    }
+    override fun setHdCacheLimit(gigabytes: Int) {
+        scope.launch {
+            graph.settings.setHdCache(gigabytes)
+            withContext(Dispatchers.IO) { graph.hd.store.trim() }
+        }
+    }
+    override suspend fun hdCacheSize(): Long = withContext(Dispatchers.IO) { graph.hd.store.size() }
+    override suspend fun clearHdCache() = withContext(Dispatchers.IO) { graph.hd.store.clear() }
+    override suspend fun hdEstimate(scope: HdScope): Result<HdEstimate> = runCatching {
+        val (files, size) = graph.operations.hdFiles(scope)
+        withContext(Dispatchers.IO) {
+            HdFigures.estimate(files.size, size, graph.hd.speed(), java.io.File(org.qaqrevival.amr.game.GamePaths(graph.games.selectedServer()).storageRoot).usableSpace)
+        }
+    }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+    override fun startHd(scope: HdScope, charging: Boolean) {
+        this.scope.launch {
+            runCatching { graph.operations.hdFiles(scope).first }
+                .onSuccess { graph.hd.enqueue(it, charging) }
+                .onFailure { graph.log.error("HD", it, "HD") }
+        }
+    }
+    override fun stopHd() = graph.hd.stop()
+    override suspend fun enlarge(job: org.qaqrevival.amr.unity.hd.HdJob, progress: (Float) -> Unit): Result<Unit> = try {
+        if (graph.hd.compute(job, progress)) Result.success(Unit) else Result.failure(IOException("stopped"))
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        graph.log.error("HD · ${job.color.width}×${job.color.height}", e, "HD")
+        Result.failure(e)
+    }
 
     override fun pickImport(folder: Boolean) {
         host?.pickImport(folder)

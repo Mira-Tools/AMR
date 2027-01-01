@@ -17,9 +17,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.qaqrevival.amr.unity.assets.TextureData
-import org.qaqrevival.amr.unity.assets.TextureFormat
 import org.qaqrevival.amr.unity.assets.TextureQuality
-import org.qaqrevival.amr.unity.assets.AtlasReconstruction
+import org.qaqrevival.amr.unity.assets.Raster
+import org.qaqrevival.amr.unity.hd.HdPages
 import org.qaqrevival.amr.unity.audio.AudioDecoder
 import org.qaqrevival.amr.unity.spine.BlendMode
 import org.qaqrevival.amr.unity.spine.SpineBatch
@@ -27,36 +27,37 @@ import org.qaqrevival.amr.viewer.Pixels
 import org.qaqrevival.amr.viewer.ViewerMedia
 import java.util.WeakHashMap
 
-/** The viewer on Android: GPU texture decoding, `drawVertices` meshes, MediaPlayer playing from memory. */
-class AndroidViewerMedia(private val context: Context) : ViewerMedia {
+/** The viewer on Android: native texture decoding, `drawVertices` meshes, MediaPlayer playing from memory. */
+class AndroidViewerMedia(private val context: Context, override val hd: HdPages? = null) : ViewerMedia {
     override val audio = AudioDecoder { runCatching { context.assets.open("vorbis_setups.bin") }.getOrNull() }
 
     override fun decode(texture: TextureData, maxSide: Int): Pixels? = PreviewRenderer.decodeRaw(texture, maxSide)
 
-    /** A 3664-square page takes 51 MiB per copy. Upload bounded strips
-     * straight from the serialized texture to the final bitmap. */
-    override fun atlasPage(texture: TextureData, premultiplied: Boolean): ImageBitmap? {
-        val w = texture.width
-        val h = texture.height
-        if (texture.format != TextureFormat.RGBA32 || w !in 1..4096 || h !in 1..4096) return null
-        val pixels = texture.buffer(w * h * 4)?.order(java.nio.ByteOrder.LITTLE_ENDIAN)?.asIntBuffer() ?: return null
-        val pma = premultiplied && TextureQuality.looksPremultipliedRgba(pixels, w, h)
-        val rows = minOf(h, 512 * 1024 / w)
-        val stripe = IntArray(rows * w)
-        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        // Preserve already multiplied channels instead of multiplying twice.
-        if (pma) bitmap.setPremultiplied(false)
-        for (y in 0 until h step rows) {
-            val count = minOf(rows, h - y)
-            pixels.get(stripe, 0, count * w)
-            for (i in 0 until count * w) {
-                val p = if (pma) AtlasReconstruction.bounded(stripe[i]) else stripe[i]
-                stripe[i] = (p and 0xff00ff00.toInt()) or (p ushr 16 and 255) or ((p and 255) shl 16)
-            }
-            bitmap.setPixels(stripe, (count - 1) * w, -w, 0, h - y - count, w, count)
+    /** A page of 4096 pixels square takes 64 MiB. It goes from native memory into the bitmap, never over the Java heap. */
+    override fun page(texture: TextureData, mask: TextureData?, spareMask: Boolean, premultiplied: Boolean, maxSide: Int, crop: IntArray?): ImageBitmap? {
+        val side = if (crop == null) maxOf(texture.width, texture.height) else maxOf(crop[2], crop[3])
+        if (maxSide <= 0 || side <= 0) return null
+        val step = maxOf(1, side / maxSide)
+        var page = Raster.read(texture, mask, step, spareMask) ?: return null
+        fun next(made: Raster) {
+            page.close()
+            page = made
         }
-        if (pma) bitmap.setPremultiplied(true)
-        return bitmap.asImageBitmap()
+        try {
+            if (crop != null) {
+                val x = (crop[0] / step).coerceIn(0, page.width - 1)
+                val y = (crop[1] / step).coerceIn(0, page.height - 1)
+                next(page.crop(x, y, (crop[2] / step).coerceIn(1, page.width - x), (crop[3] / step).coerceIn(1, page.height - y)))
+            }
+            // Multiplied by alpha first: a transparent texel then lends no colour to its neighbours when resized.
+            page.toBitmap(premultiplied && page.looksPremultiplied())
+            if (maxOf(page.width, page.height) > maxSide) next(page.fitting(maxSide))
+            val bitmap = Bitmap.createBitmap(page.width, page.height, Bitmap.Config.ARGB_8888)
+            bitmap.copyPixelsFromBuffer(page.buffer())
+            return bitmap.asImageBitmap()
+        } finally {
+            page.close()
+        }
     }
 
     override fun image(pixels: Pixels): ImageBitmap {
@@ -65,7 +66,7 @@ class AndroidViewerMedia(private val context: Context) : ViewerMedia {
         // ARGB_8888 keeps R, G, B, A bytes, which a little-endian int reads as ABGR.
         val abgr = IntArray(pixels.argb.size)
         for (i in abgr.indices) {
-            val p = AtlasReconstruction.bounded(pixels.argb[i])
+            val p = TextureQuality.bounded(pixels.argb[i])
             abgr[i] = (p and 0xFF00FF00.toInt()) or ((p shr 16) and 0xFF) or ((p and 0xFF) shl 16)
         }
         val bitmap = Bitmap.createBitmap(pixels.width, pixels.height, Bitmap.Config.ARGB_8888)

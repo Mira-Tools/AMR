@@ -19,7 +19,7 @@ jobs:
   release:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-26.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       # Use the stable NDK already on this image for both AGP and Rust.
       ORG_GRADLE_PROJECT_amrNdkVersion: "30.0.16248370"
@@ -31,6 +31,13 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+
+      # Only the engine, its models and ncnn are needed of the tools repository.
+      - name: Check out the engine
+        run: |
+          git submodule update --init --depth 1 vendor/arknights-tools
+          git -C vendor/arknights-tools submodule update --init --checkout --depth 1 vendor/ncnn
+          git -C vendor/arknights-tools/vendor/ncnn submodule update --init --depth 1 glslang
 
       - name: Read version from app/build.gradle.kts
         id: release
@@ -77,8 +84,10 @@ jobs:
 
       - name: Prepare the ARM64 native build
         run: |
+          rustup update stable --no-self-update
           rustup target add aarch64-linux-android
-          test -x "$ANDROID_HOME/ndk/$ORG_GRADLE_PROJECT_amrNdkVersion/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
+          test -x "$ANDROID_HOME/ndk/$ORG_GRADLE_PROJECT_amrNdkVersion/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++"
+          cmake --version && ninja --version
 
       - name: Restore the release signing key
         env:

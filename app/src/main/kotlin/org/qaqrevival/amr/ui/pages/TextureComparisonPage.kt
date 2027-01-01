@@ -62,11 +62,13 @@ import org.qaqrevival.amr.ui.windowSize
 import org.qaqrevival.amr.unity.assets.SpineRole
 import org.qaqrevival.amr.unity.assets.TextureDifference
 import org.qaqrevival.amr.unity.assets.TextureDifference.Kind
+import org.qaqrevival.amr.unity.hd.HdJob
 import org.qaqrevival.amr.unity.merge.DifferenceMask
 import org.qaqrevival.amr.unity.merge.Surface
 import org.qaqrevival.amr.unity.merge.TextureCodec
 import org.qaqrevival.amr.unity.merge.TextureReview
 import org.qaqrevival.amr.viewer.*
+import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.ChevronBackward
@@ -91,6 +93,8 @@ internal class Frame(
     val a: ImageBitmap, val b: ImageBitmap, val mask: DifferenceMask?,
     val stats: TextureDifference.Result?, val sizeA: String, val sizeB: String,
     val skipped: Boolean, val pose: Boolean, val sampled: Boolean = false,
+    /** The enlargement that is not there yet. */
+    val waiting: HdJob? = null,
 )
 
 private fun Surface.image(media: ViewerMedia) = media.image(Pixels(w, h, data, pma))
@@ -108,7 +112,7 @@ private fun frame(
 ): Frame {
     return try {
         val codec = TextureCodec { t -> media.decode(t, maxOf(t.width, t.height))?.argb }
-        val pair = review.load(index, codec, check) ?: error("Cannot decode page")
+        val pair = (if (hd) review.enlarged(index, media.hd, check) else null) ?: review.load(index, codec, check) ?: error("Cannot decode page")
         renderFrame(review, index, media, hd, pose, pair, check)
     } catch (low: OutOfMemoryError) {
         check()
@@ -130,13 +134,17 @@ private fun renderFrame(
     }
     check()
     val original = if (pair.sampled) review.sourceSizes(index) else null
-    val sizeA = original?.first?.let { "${it.first}×${it.second}" } ?: "${left.w}×${left.h}"
-    val sizeB = original?.second?.let { "${it.first}×${it.second}" } ?: "${right.w}×${right.h}"
-    val a = left.image(media)
+    fun size(detail: TextureReview.Detail) = "${detail.color.width}×${detail.color.height}"
+    val sizeA = pair.details?.first?.let(::size) ?: original?.first?.let { "${it.first}×${it.second}" } ?: "${left.w}×${left.h}"
+    val sizeB = pair.details?.second?.let(::size) ?: original?.second?.let { "${it.first}×${it.second}" } ?: "${right.w}×${right.h}"
+    // Differences are marked on reduced pages. What is shown is the page at its full size.
+    fun shown(side: Surface, detail: TextureReview.Detail?) = detail
+        ?.let { media.page(it.color, it.mask, false, it.premultiplied, 4096) } ?: side.image(media)
+    val a = shown(left, pair.details?.first)
     check()
-    val b = if (left === right) a else right.image(media)
+    val b = if (left === right) a else shown(right, pair.details?.second)
     val spine = entry.spine ?: entry.originalSpine?.takeIf { entry.layoutChanged && it.pages.size == 1 }
-    val skipped = hd && review.other == null && pair.factor == 0
+    val skipped = hd && review.other == null && !pair.enlarged
     if (skipped && pair.sampled) return Frame(a, a, null, null, sizeA, sizeA, true, false, true)
     if (pose && spine != null) {
         fun snapshot(image: ImageBitmap, other: Boolean = false): ImageBitmap? {
@@ -152,10 +160,10 @@ private fun renderFrame(
         check()
         if (first != null && second != null) {
             val mask = DifferenceMask.between(first.surface(), second.surface(), check)
-            return Frame(first, second, mask, stats, sizeA, sizeB, skipped, true, pair.sampled)
+            return Frame(first, second, mask, stats, sizeA, sizeB, skipped, true, pair.sampled, pair.waiting)
         }
     }
-    return Frame(a, b, DifferenceMask.between(left, right, check), stats, sizeA, sizeB, skipped, false, pair.sampled)
+    return Frame(a, b, DifferenceMask.between(left, right, check), stats, sizeA, sizeB, skipped, false, pair.sampled, pair.waiting)
 }
 
 internal enum class CompareMode(val label: Int) {
@@ -392,6 +400,7 @@ internal fun TextureComparisonPage(route: Route.Compare) {
     val amr = LocalAmr.current
     val nav = LocalNavigator.current
     val settings by amr.settings.collectAsState()
+    val hdStatus by amr.hd.collectAsState()
     val applied by amr.applied.collectAsState()
     val busy by remember(amr) { amr.progress.map { it != null }.distinctUntilChanged() }
         .collectAsState(initial = amr.progress.value != null)
@@ -426,7 +435,7 @@ internal fun TextureComparisonPage(route: Route.Compare) {
                 val right = second?.let { read(it) }
                 ensureActive()
                 TextureReview(left.contents, right?.contents, route.key, right?.file?.changed.orEmpty() + left.file.changed,
-                    if (hd && right == null) left.originalAtlas() else null, previewPage = { texture, limit ->
+                    previewPage = { texture, limit ->
                         amr.media.decode(texture, limit)?.let { Surface(it.width, it.height, it.argb, false) }
                     })
                     .also { require(it.options.isNotEmpty()) }
@@ -438,12 +447,17 @@ internal fun TextureComparisonPage(route: Route.Compare) {
     val index = selection.coerceIn(0, (review?.options?.lastIndex ?: 0).coerceAtLeast(0))
     var pose by rememberSaveable(route) { mutableStateOf(true) }
     var mode by rememberSaveable { mutableStateOf(CompareMode.WIPE) }
-    val loaded by key(review, index, pose) {
+    // Counts the pages computed from here, so the one in front is read again.
+    var computed by remember(review, index) { mutableIntStateOf(0) }
+    val loaded by key(review, index, pose, computed) {
         produceState<Result<Frame>?>(null) {
             if (review != null) value = loadComparison { frame(review, index, amr.media, hd, pose) { ensureActive() } }
         }
     }
     val shown = loaded?.getOrNull()
+    var computing by remember(review, index) { mutableStateOf<Float?>(null) }
+    var failed by remember(review, index) { mutableStateOf(false) }
+    val background = rememberCoroutineScope()
     val option = review?.options?.getOrNull(index)
     val zoom = remember(shown) { ZoomState() }
     var panel by remember { mutableStateOf(IntSize.Zero) }
@@ -494,42 +508,16 @@ internal fun TextureComparisonPage(route: Route.Compare) {
                 panel = current
             }
             ComparisonView(shown, first, last, zoom, area, mode, { mode = it }, hd, measured)
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Column(Modifier.weight(1f)) {
-                    val result = shown.stats
-                    val mask = shown.mask
-                    val label = when {
-                        shown.sampled && shown.skipped -> stringResource(R.string.compare_original_only)
-                        shown.sampled -> stringResource(R.string.compare_sampled)
-                        shown.skipped -> stringResource(R.string.compare_skipped)
-                        mask == null -> stringResource(R.string.compare_layout)
-                        result != null -> findingText(result)
-                        mask.changed == 0 -> stringResource(R.string.compare_no_visible)
-                        else -> stringResource(R.string.compare_pixels, mask.changed, mask.peak)
-                    }
-                    Text(label, style = MiuixTheme.textStyles.footnote1, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                        color = if (result?.kind == Kind.LOCAL) AmrColors.Warning else scheme.onSurface)
-                    val detail = when {
-                        mode == CompareMode.DIFFERENCE && mask != null && mask.peak > 0 -> stringResource(R.string.compare_legend)
-                        result != null && result.changed > 0 -> stringResource(R.string.compare_pixels, result.changed, result.peak)
-                        else -> stringResource(R.string.compare_gestures)
-                    }
-                    Text(detail, style = MiuixTheme.textStyles.footnote1, color = scheme.onSurfaceVariantSummary,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+            ComparisonFoot(shown, mode, zoom, panel, computing, failed, compute = { job: HdJob ->
+                computing = 0f
+                failed = false
+                background.launch {
+                    val result = amr.enlarge(job) { computing = it }
+                    computing = null
+                    if (result.isSuccess) computed++ else failed = true
                 }
-                if (zoom.zoomed) InlineAction(stringResource(R.string.compare_reset), zoom::reset)
-                else if ((shown.mask?.peak ?: 0) > 0) InlineAction(stringResource(R.string.compare_locate), {
-                    val m = shown.mask!!
-                    val scale = min(panel.width.toFloat() / shown.a.width, panel.height.toFloat() / shown.a.height)
-                    val focused = !shown.pose && shown.stats?.kind == Kind.LOCAL
-                    val px = if (focused) (shown.stats!!.x + .5f) / maxOf(shown.a.width, shown.b.width) else m.x
-                    val py = if (focused) (shown.stats!!.y + .5f) / maxOf(shown.a.height, shown.b.height) else m.y
-                    val location = Offset(panel.width / 2f + (px - .5f) * shown.a.width * scale,
-                        panel.height / 2f + (py - .5f) * shown.a.height * scale)
-                    zoom.transform(5f, Offset(panel.width / 2f, panel.height / 2f) - location, location, panel)
-                })
-            }
+                Unit
+            }.takeIf { hdStatus.available })
         }
     }
     AmrSheet(show = choosing, title = stringResource(R.string.compare_reference), onDismissRequest = { choosing = false }) {
@@ -540,6 +528,56 @@ internal fun TextureComparisonPage(route: Route.Compare) {
                     color = if (target == reference) scheme.primary else scheme.onSurface)
             }
         }
+    }
+}
+
+/** What is seen, in words, and what can be done about it. @param computing how far the page in front is enlarged, while it is. */
+@Composable
+internal fun ComparisonFoot(
+    shown: Frame, mode: CompareMode, zoom: ZoomState, panel: IntSize, computing: Float?, failed: Boolean, compute: ((HdJob) -> Unit)?,
+) {
+    val scheme = MiuixTheme.colorScheme
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(Modifier.weight(1f)) {
+            val result = shown.stats
+            val mask = shown.mask
+            val label = when {
+                shown.sampled && shown.skipped -> stringResource(R.string.compare_original_only)
+                shown.sampled -> stringResource(R.string.compare_sampled)
+                computing != null -> stringResource(R.string.hd_computing, ((computing ?: 0f) * 100).roundToInt())
+                failed -> stringResource(R.string.hd_failed)
+                shown.waiting != null -> stringResource(R.string.hd_not_yet)
+                shown.skipped -> stringResource(R.string.compare_skipped)
+                mask == null -> stringResource(R.string.compare_layout)
+                result != null -> findingText(result)
+                mask.changed == 0 -> stringResource(R.string.compare_no_visible)
+                else -> stringResource(R.string.compare_pixels, mask.changed, mask.peak)
+            }
+            Text(label, style = MiuixTheme.textStyles.footnote1, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                color = if (result?.kind == Kind.LOCAL) AmrColors.Warning else scheme.onSurface)
+            val detail = when {
+                mode == CompareMode.DIFFERENCE && mask != null && mask.peak > 0 -> stringResource(R.string.compare_legend)
+                result != null && result.changed > 0 -> stringResource(R.string.compare_pixels, result.changed, result.peak)
+                else -> stringResource(R.string.compare_gestures)
+            }
+            Text(detail, style = MiuixTheme.textStyles.footnote1, color = scheme.onSurfaceVariantSummary,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        val job = shown.waiting
+        if (computing != null) CircularProgressIndicator(progress = computing?.takeIf { it > 0f }, size = 24.dp, strokeWidth = 3.dp)
+        else if (job != null && compute != null) InlineAction(stringResource(R.string.hd_compute), { compute(job) }, tone = ActionTone.Primary)
+        else if (zoom.zoomed) InlineAction(stringResource(R.string.compare_reset), zoom::reset)
+        else if ((shown.mask?.peak ?: 0) > 0) InlineAction(stringResource(R.string.compare_locate), {
+            val m = shown.mask!!
+            val scale = min(panel.width.toFloat() / shown.a.width, panel.height.toFloat() / shown.a.height)
+            val focused = !shown.pose && shown.stats?.kind == Kind.LOCAL
+            val px = if (focused) (shown.stats!!.x + .5f) / maxOf(shown.a.width, shown.b.width) else m.x
+            val py = if (focused) (shown.stats!!.y + .5f) / maxOf(shown.a.height, shown.b.height) else m.y
+            val location = Offset(panel.width / 2f + (px - .5f) * shown.a.width * scale,
+                panel.height / 2f + (py - .5f) * shown.a.height * scale)
+            zoom.transform(5f, Offset(panel.width / 2f, panel.height / 2f) - location, location, panel)
+        })
     }
 }
 

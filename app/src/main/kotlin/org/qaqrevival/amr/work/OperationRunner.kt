@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.qaqrevival.amr.R
 import org.qaqrevival.amr.core.AppGraph
 import org.qaqrevival.amr.core.AppRelease
@@ -33,6 +34,7 @@ import org.qaqrevival.amr.engine.Progress
 import org.qaqrevival.amr.engine.SyncReport
 import org.qaqrevival.amr.engine.UpdateReport
 import org.qaqrevival.amr.game.GameInstalls
+import org.qaqrevival.amr.hd.HdScope
 import org.qaqrevival.amr.library.ArchiveVolumes
 import org.qaqrevival.amr.library.ImportItem
 import org.qaqrevival.amr.library.PartRef
@@ -93,7 +95,6 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
 
     /** Ends the running operation: an import where it is, anything that writes game files after the current one. */
     fun stop() {
-        stopHd = true
         val running = stopper ?: return
         running.stop()
         _target.value?.answer?.complete(emptySet())
@@ -131,6 +132,7 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
             graph.log.measure(title) { block(OperationReporter(title, detailed) { _progress.value = shown(it) }) }
         } finally {
             this.stopper = null
+            graph.games.invalidate()
             _progress.value = null
         }
     }
@@ -194,6 +196,7 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
                 }
                 selections.revert(open.filterKeys { it in report.rejected })
                 _update.value = graph.engine.check(session, graph.library.chosen(), targets = report.targets, previous = _update.value)
+                graph.hd.enqueue(report.hdWaiting)
                 if (!stopper.requested) tidyBackups(session, report)
                 report
             }
@@ -214,7 +217,7 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
     }
 
     private fun summary(title: String, report: SyncReport): OperationResult {
-        val stopped = t(R.string.quality_stopped)
+        val stopped = t(R.string.stopped)
         val skipped = report.skipped - stopped
         val parts = buildList {
             if (stopped in report.skipped) add(stopped)
@@ -277,6 +280,7 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
                 val session = graph.games.session(askPermission = false)
                 if (graph.importer.unsettled(session).isNotEmpty() && !busy) exclusive(t(R.string.op_import)) { settle(session, it) }
                 checkWhenIdle(session)
+                graph.hd.resume()
             }.onFailure {
                 if (it is CancellationException) throw it
                 graph.log.warn("Update check · ${it.javaClass.simpleName} · ${it.message}", "Check")
@@ -302,8 +306,10 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
         _update.value = null
         Notifications.cancel(context, Notifications.ID_UPDATE)
         return try {
-            graph.engine.sync(session, graph.library.chosen(), progress = progress, repair = true, stopRequested = { stopper.requested })
-                .also { if (!stopper.requested) tidyBackups(session, it) }
+            graph.engine.sync(session, graph.library.chosen(), progress = progress, repair = true, stopRequested = { stopper.requested }).also {
+                graph.hd.enqueue(it.hdWaiting)
+                if (!stopper.requested) tidyBackups(session, it)
+            }
         } finally {
             // Only publish the post-commit state, even after a partial repair.
             _update.value = graph.engine.check(session, graph.library.chosen())
@@ -327,22 +333,32 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
         }
     }
 
-    @Volatile private var stopHd = false
+    /** Rebuilds files whose enlarged pages are ready. It never stops a running game for that; false asks to try later. */
+    internal suspend fun placeHd(keys: Set<String>): Boolean {
+        val session = graph.games.session(askPermission = false)
+        if (session.fs.isRunning(session.server.packageName)) return false
+        return exclusive(t(R.string.hd_placing)) { progress ->
+            // It may have been started while another operation had its turn.
+            if (session.fs.isRunning(session.server.packageName)) return@exclusive false
+            val report = graph.engine.sync(session, graph.library.chosen(), force = keys, progress = progress, quality = keys.associateWith { true })
+            _update.value = graph.engine.check(session, graph.library.chosen(), targets = report.targets, previous = _update.value)
+            if (report.errors.isNotEmpty()) graph.log.warn(report.errors.joinToString("\n"), "HD")
+            true
+        }
+    }
 
-    fun stopArtwork() = stop()
-    fun applyAllArtwork() = updateArtwork(null, true)
     fun setTextureQuality(choice: QualityScope, enabled: Boolean) = updateArtwork(choice, enabled)
 
     /** A preference applies immediately to previews even when game storage is offline.
-     * A master toggle revisits installed layers and previously managed originals only.
-     * Scanning the entire client is an explicit, interruptible foreground operation. */
-    private fun updateArtwork(choice: QualityScope?, enabled: Boolean) {
+     * A master toggle revisits installed layers and previously managed originals only. */
+    private fun updateArtwork(choice: QualityScope, enabled: Boolean) {
         scope.launch {
-            val title = t(if (choice == null) R.string.quality_all else if (enabled) R.string.quality_on else R.string.quality_off)
+            val title = t(if (enabled) R.string.quality_on else R.string.quality_off)
+            val stopper = Stopper()
             runCatching {
-                exclusive(title, detailed = choice?.logical == null, stopper = Stopper()) { progress ->
-                    stopHd = false
-                    if (choice != null) graph.settings.setQuality(choice, enabled)
+                exclusive(title, detailed = choice.logical == null, stopper = stopper) { progress ->
+                    graph.settings.setQuality(choice, enabled)
+                    if (choice.global) if (enabled) graph.hd.allow() else graph.hd.stop()
                     val policy = graph.settings.readQuality()
                     val session = graph.games.session()
                     val previous = graph.engine.appliedState(session.server)
@@ -352,33 +368,50 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
                     keys += previous.bundles.keys
                     for (mod in mods) if (mod.info.file.kind == org.qaqrevival.amr.library.FileKind.BUNDLE)
                         mod.info.file.logical?.lowercase()?.let(keys::add)
-                    if (choice == null || enabled && choice.operators.isNotEmpty()) {
-                        val candidates = session.index.logicalPaths.asSequence().filter { path ->
-                            ArtworkQuality.supports(path) && policy.permits(path) && (choice == null || choice.matches(path))
-                        }.mapNotNull(session.index::resolve)
-                        for (batch in candidates.chunked(128)) {
-                            if (stopHd) break
-                            for (info in session.originals.available(batch)) keys += info.logical.lowercase()
-                        }
-                    }
-                    if (enabled) choice?.logical?.lowercase()?.let(keys::add)
+                    if (enabled && choice.operators.isNotEmpty()) keys += originals(session, policy, choice::matches)
+                    if (enabled) choice.logical?.lowercase()?.let(keys::add)
                     val target = keys.filter { path ->
-                        ArtworkQuality.supportsMod(path) && (choice == null || choice.matches(path)) &&
+                        ArtworkQuality.supportsMod(path) && choice.matches(path) &&
                             (policy.permits(path) || (previous.bundles[path]?.enhancedPages ?: 0) > 0)
                     }.associateWith(policy::permits)
-                    if (stopHd) return@exclusive SyncReport(skipped = listOf(t(R.string.quality_stopped)))
                     if (target.isEmpty()) return@exclusive SyncReport()
                     prepare(session)
-                    val report = graph.engine.sync(session, mods, progress = progress, quality = target, stopRequested = { stopHd })
+                    val report = graph.engine.sync(session, mods, progress = progress, quality = target, stopRequested = { stopper.requested })
+                    graph.hd.enqueue(report.hdWaiting)
                     _update.value = graph.engine.check(session, graph.library.chosen(), targets = report.targets, previous = _update.value)
                     report
                 }
             }.onSuccess { report ->
-                if (choice != null && report.ok && report.written.isEmpty() && report.restored.isEmpty() && report.skipped.isEmpty())
+                if (report.ok && report.written.isEmpty() && report.restored.isEmpty() && report.skipped.isEmpty())
                     emit(OperationResult(title, t(R.string.quality_saved), true))
                 else emit(summary(title, report))
             }.onFailure { failure(title, it) }
         }
+    }
+
+    /** The game's own files of the kinds with artwork that [wanted] picks, of those that are on the phone. */
+    private fun originals(session: GameSession, policy: ArtworkQuality, wanted: (String) -> Boolean): List<String> =
+        session.index.logicalPaths.asSequence().filter { ArtworkQuality.supports(it) && policy.permits(it) && wanted(it) }
+            .mapNotNull(session.index::resolve).chunked(128).flatMap(session.originals::available).map { it.logical.lowercase() }.toList()
+
+    /** The files a scope of enlarging takes in, with their size. */
+    internal suspend fun hdFiles(which: HdScope): Pair<List<String>, Long> = withContext(Dispatchers.IO) {
+        awaitLibrary()
+        val session = graph.games.session()
+        val policy = graph.settings.readQuality()
+        val chosen = graph.library.chosen().filter { it.info.file.kind == org.qaqrevival.amr.library.FileKind.BUNDLE }.mapNotNull { it.info.file.logical?.lowercase() }
+        val used = (chosen + graph.engine.appliedState(session.server).qualityPaths).filter { ArtworkQuality.supportsMod(it) && policy.permits(it) }
+        fun of(operators: Set<String>) = QualityScope(operators = operators).let { originals(session, policy, it::matches) }
+        val more = when (which) {
+            HdScope.USED -> emptyList()
+            HdScope.ALL -> originals(session, policy) { true }
+            HdScope.FAVORITES -> graph.settings.current.favoriteCharacters.flatMapTo(hashSetOf()) { id -> graph.catalog.operator(id)?.resourceIds ?: setOf(id) }
+                .takeIf { it.isNotEmpty() }?.let(::of).orEmpty()
+            HdScope.WITH_MODS -> graph.library.mods.value.flatMapTo(hashSetOf()) { it.info.characters }
+                .flatMapTo(hashSetOf()) { id -> graph.catalog.operator(id)?.resourceIds ?: setOf(id) }.takeIf { it.isNotEmpty() }?.let(::of).orEmpty()
+        }
+        val files = (used + more).distinct()
+        files to files.sumOf { session.index.resolve(it)?.size ?: 0L }
     }
 
     fun restoreAll() {
@@ -587,7 +620,7 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
                     return@onSuccess
                 }
                 val message = buildList {
-                    if (outcome.stopped) add(t(R.string.quality_stopped))
+                    if (outcome.stopped) add(t(R.string.stopped))
                     if (outcome.imported.isNotEmpty()) add(q(R.plurals.import_imported, outcome.imported.size))
                     if (outcome.absent.isNotEmpty()) add(q(R.plurals.import_absent, outcome.absent.size))
                     if (outcome.identical.isNotEmpty()) add(q(R.plurals.import_identical, outcome.identical.size))
@@ -648,6 +681,7 @@ class OperationRunner(private val context: Context, private val graph: AppGraph,
             // A version may already be shown as selected while its game write is
             // still coalescing. Let that write finish before starting the game.
             applyQueue.flush()
+            graph.hd.placeNow()
             // Make sure what is in use is in place first when access is available without prompting.
             val report = runCatching {
                 val session = graph.games.session(askPermission = false)

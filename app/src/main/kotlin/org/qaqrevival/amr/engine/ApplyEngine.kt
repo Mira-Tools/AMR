@@ -2,12 +2,16 @@ package org.qaqrevival.amr.engine
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.qaqrevival.amr.core.Hashes
 import org.qaqrevival.amr.core.ArtworkQuality
 import org.qaqrevival.amr.core.bundleWorkLock
+import org.qaqrevival.amr.core.formatBytes
 import org.qaqrevival.amr.library.FileKind
 import org.qaqrevival.amr.core.OperationLog
 import org.qaqrevival.amr.core.Texts
@@ -30,6 +34,8 @@ import org.qaqrevival.amr.privileged.RemoteEntry
 import org.qaqrevival.amr.unity.ark.LogicalPath
 import org.qaqrevival.amr.unity.bundle.BundleFile
 import org.qaqrevival.amr.unity.bundle.BundleOutput
+import org.qaqrevival.amr.unity.hd.HdJob
+import org.qaqrevival.amr.unity.hd.HdPages
 import org.qaqrevival.amr.unity.merge.BundleMerger
 import org.qaqrevival.amr.unity.merge.MergeLayer
 import org.qaqrevival.amr.unity.merge.TextureCodec
@@ -60,6 +66,8 @@ data class SyncReport(
     /** null when a complete reconciliation was needed, otherwise the affected logical files. */
     val targets: Set<String>? = null,
     val rejected: Set<String> = emptySet(),
+    /** Files that are in place but have pages still to be enlarged. */
+    val hdWaiting: Set<String> = emptySet(),
 ) {
     val ok: Boolean get() = errors.isEmpty()
 }
@@ -79,6 +87,9 @@ class ApplyEngine(
     private val log: OperationLog,
     codecProvider: () -> TextureCodec = { TextureCodec() },
     private val qualityProvider: suspend () -> ArtworkQuality = { ArtworkQuality() },
+    /** What identifies the enlarged pages wanted now: the model and its settings. */
+    private val hdModel: () -> String = { "" },
+    private val freeSpace: (String) -> Long = { java.io.File(it).usableSpace },
     private val texts: Texts,
 ) {
     internal val codec by lazy(codecProvider)
@@ -143,6 +154,8 @@ class ApplyEngine(
         val skipped = ArrayList<String>()
         val errors = ArrayList<String>()
         val rejected = hashSetOf<String>()
+        val hdWaiting = linkedSetOf<String>()
+        var hdLeftOut = 0
         var unchanged = 0
         val listChanges = HashMap<String, Pair<String, Long>>()
 
@@ -154,6 +167,9 @@ class ApplyEngine(
             layers.all { it.file.kind == FileKind.BUNDLE } &&
             (quality[key] ?: (key in managed || layers.isNotEmpty()))
 
+        /** Puts a finished file on record before the next one is touched. */
+        fun note(key: String) = applied.note(server, key, records[key], returned[key], key in managed)
+
         fun matches(key: String, record: AppliedBundle, layers: List<LibraryMod>, hd: Boolean, excluded: Set<String>) =
             (layers.isNotEmpty() || hd) && key !in force && record.layers == layers.map { it.layerKey } &&
                 record.matchesSpineVersion() && layers.all { record.matchesPreloads(it) } && record.matchesQuality(hd, excluded) &&
@@ -161,6 +177,7 @@ class ApplyEngine(
 
         fun keepUnchanged(key: String, record: AppliedBundle) {
             listChanges[key] = record.outputMd5 to record.outputSize
+            if (record.hdWaiting > 0) hdWaiting += key
             unchanged++
         }
 
@@ -184,15 +201,34 @@ class ApplyEngine(
                 }
             }
         }
+        /** Has the system read the files of the next bundle while this one is built. Nothing is kept here. */
+        fun readAhead(key: String): Job? {
+            val info = session.index.resolve(key) ?: return null
+            val record = records[key]
+            val files = desired[key].orEmpty().map { library.fileOf(it.info) } +
+                listOfNotNull(record?.takeIf { it.originalLocation == OriginalLocation.DOWNLOADED }?.let { backups.fileOf(server, it.originalMd5) })
+            return launch {
+                runCatching {
+                    val buffer = ByteArray(256 * 1024)
+                    fun drain(input: java.io.InputStream) { while (isActive && input.read(buffer) > 0) Unit }
+                    for (file in files) if (file.isFile) file.inputStream().use(::drain)
+                    val path = session.paths.bundle(info.stored)
+                    if (record == null && fs.exists(path)) fs.read(path, ::drain)
+                }
+            }
+        }
+        var ahead: Job? = null
         try {
             for ((i, key) in keys.withIndex()) {
                 coroutineContext.ensureActive()
                 if (stopRequested()) {
-                    skipped += texts.get(R.string.quality_stopped)
+                    skipped += texts.get(R.string.stopped)
                     // What was not reached keeps what it has, and so do the choices made for it.
                     rejected += keys.subList(i, keys.size)
                     break
                 }
+                ahead?.cancel()
+                ahead = keys.getOrNull(i + 1)?.let(::readAhead)
                 val layers = desired[key].orEmpty()
                 val record = records[key]
                 val enhance = wantsEnhancement(key, layers)
@@ -239,10 +275,15 @@ class ApplyEngine(
                             // Keep its record and backup until the new original is available.
                             throw IOException(texts.get(R.string.sync_pending_update, info.logical))
                         } else if (record == null && foreign) {
-                            // Left over. With its original in the backups it is put back; without, it is not this app's to judge.
+                            // Left over. With its original in the backups or the APK it is put back; without, it is not this app's to judge.
                             interruptedOriginal(session, info, saved)?.let { original ->
                                 if (fs.md5(path) == original.md5) {
                                     strangers[key]?.let { returned[key] = it.modified }
+                                } else if (original.location == OriginalLocation.APK) {
+                                    // The game goes back to the file in its APK once ours is gone.
+                                    if (!fs.delete(path)) throw IOException(texts.get(R.string.sync_failed_log, info.logical))
+                                    listChanges[key] = original.md5 to original.bytes.size.toLong()
+                                    restored += display
                                 } else {
                                     putBack(session, info, original.bytes, original.md5, listChanges, returned)
                                     restored += display
@@ -250,6 +291,7 @@ class ApplyEngine(
                             }
                         }
                         records.remove(key)
+                        note(key)
                         continue
                     }
                     if (record != null && intact && matches(key, record, layers, enhance, excluded)) {
@@ -275,32 +317,37 @@ class ApplyEngine(
                         // The mod is the game's own file, byte for byte: nothing to lay over it, now or after an update.
                         if (record != null && intact) restore(session, info, record, listChanges, returned)
                         records.remove(key)
+                        note(key)
                         log.info("Skipped identical · $display\n${context()}", "Apply")
                         learnDeltas(layers, layers.associate { it.id to emptySet<Long>() }, session.index.versionId)
                         unchanged++
                         continue
                     }
-                    val built = bundleWorkLock.withLock { build(session, original.bytes, layers, enhance, excluded) }
+                    var built = bundleWorkLock.withLock { build(session, original.bytes, layers, enhance, excluded) }
+                    val backup = if (original.saved) 0 else original.bytes.size
+                    val free = freeSpace(session.paths.storageRoot)
+                    var waiting = built.waiting
+                    if (built.enhanced > 0 && free in 1 until built.output!!.size.toLong() + backup + HD_RESERVE) {
+                        // Enlarged pages are the first thing to do without. The Mod itself always goes in.
+                        waiting += built.enhanced
+                        built = bundleWorkLock.withLock { build(session, original.bytes, layers, enhance = false) }
+                        hdLeftOut++
+                    }
+                    if (waiting > 0) hdWaiting += key
                     val output = built.output
                     if (output == null) {
                         // The mods change nothing here; make sure the original is in place.
                         if (record != null && intact) restore(session, info, record, listChanges, returned)
                         records.remove(key)
+                        note(key)
                         log.info("No changed objects · $display\n${context()}", "Apply")
                         learnDeltas(layers, built.deltas, session.index.versionId)
                         unchanged++
                         continue
                     }
+                    val needed = output.size.toLong() + backup + WRITE_RESERVE
+                    if (free in 1 until needed) throw IOException(texts.get(R.string.hd_no_space, formatBytes(needed - free)))
                     val outMd5 = Hashes.hex(output.digest(MessageDigest.getInstance("MD5")))
-                    if (built.enhanced > 0) {
-                        val free = java.io.File(session.paths.storageRoot).usableSpace
-                        val needed = output.size.toLong() + (if (original.saved) 0 else original.bytes.size) + 256L * 1024 * 1024
-                        if (free in 1 until needed) {
-                            errors += texts.get(R.string.quality_storage)
-                            rejected += key
-                            break
-                        }
-                    }
                     // The original is kept before the file that holds it is replaced.
                     if (!original.saved && original.location == OriginalLocation.DOWNLOADED) {
                         backups.save(server, info.logical, info.stored, session.index.versionId, original.bytes, original.md5, info.revision)
@@ -323,18 +370,21 @@ class ApplyEngine(
                         appliedAt = System.currentTimeMillis(),
                         warnings = built.warnings,
                         enhancedPages = built.enhanced,
-                        enhancementVersion = if (enhance) 2 else 0,
+                        enhancementVersion = if (enhance) HD_VERSION else 0,
+                        hdModel = if (enhance) hdModel() else null,
+                        hdWaiting = waiting,
                         excludedParts = excluded,
                         revision = info.revision,
                         gameSpineVersion = true,
                         preloadAdditions = true,
                     )
                     if (built.enhanced > 0) managed += key
+                    note(key)
                     listChanges[info.logical.lowercase()] = outMd5 to output.size.toLong()
                     written += display
                     log.info("${texts.get(R.string.logs_written)} · $display\n${context()}" +
                         "\noriginalMd5=${original.md5} · revision=${info.revision} · saved=${original.saved}" +
-                        "\nobjects=${built.types} · hdRequested=$enhance · enhancedPages=${built.enhanced}" +
+                        "\nobjects=${built.types} · hdRequested=$enhance · enhancedPages=${built.enhanced} · hdWaiting=$waiting" +
                         "\n${output.size} bytes · $outMd5", "Apply")
                     if (built.warnings.isNotEmpty()) log.warn("$display\n${context()}\n${built.warnings.joinToString("\n")}", "Apply")
                     learnDeltas(layers, built.deltas, session.index.versionId)
@@ -348,8 +398,10 @@ class ApplyEngine(
                 }
             }
         } finally {
+            ahead?.cancel()
             // Whatever stops the run, what it wrote goes on record: a replaced file without a record
             // would be taken for the game's own the next time, and backed up as the original.
+            if (hdLeftOut > 0) skipped += texts.get(R.string.hd_left_out, hdLeftOut)
             progress.update(texts.get(R.string.sync_step_check_lists), keys.size, keys.size)
             runCatching { CheckLists.patch(fs, session.paths, listChanges, session.index) }
                 .onFailure { errors += texts.get(R.string.sync_item_detail, texts.get(R.string.sync_check_lists), it.message ?: ""); log.error(texts.get(R.string.sync_check_lists_failed), it) }
@@ -366,7 +418,7 @@ class ApplyEngine(
                 ),
             )
         }
-        SyncReport(written, restored, unchanged, skipped, errors, selected, rejected)
+        SyncReport(written, restored, unchanged, skipped, errors, selected, rejected, hdWaiting)
     }
 
     private fun AppliedBundle.matchesSpineVersion() =
@@ -376,8 +428,39 @@ class ApplyEngine(
         mod.file.kind != FileKind.BUNDLE || mod.file.textureOnly || mod.file.added == 0 ||
         mod.file.platform == 5 || mod.file.platform == 19
 
+    /** Pages that are not ready yet are no reason to touch a file: it is in effect without them. */
     private fun AppliedBundle.matchesQuality(enabled: Boolean, excluded: Set<String>) =
         if (enabled) enhancementVersion >= 2 && excludedParts == excluded else enhancedPages == 0
+
+    /** Written by an older version, with another model, or before all of its pages were ready. */
+    private fun AppliedBundle.wantsNewPages() =
+        enhancementVersion > 0 && (enhancementVersion < HD_VERSION || hdModel != hdModel() || hdWaiting > 0)
+
+    /** Whether building [key] again would put more enlarged pages in it, with [missing] of them still not there. */
+    fun hdGain(session: GameSession, key: String, missing: Int): Boolean {
+        val record = applied.load(session.server).bundles[key] ?: return true
+        return record.enhancementVersion < HD_VERSION || record.hdModel != hdModel() || missing < record.hdWaiting
+    }
+
+    /** Files whose enlarged pages are to be computed or put in place, the ones in use first. */
+    fun hdOutdated(session: GameSession): List<String> = applied.load(session.server).bundles.filterValues { it.wantsNewPages() }
+        .entries.sortedBy { it.value.layers.isEmpty() }.map { it.key }
+
+    /**
+     * The pages of [key] that are still to be enlarged, as the file would be built from [chosen] now; empty when
+     * all are ready, null when the file is not one to enlarge.
+     */
+    suspend fun hdJobs(session: GameSession, chosen: List<LibraryMod>, key: String, ready: HdPages): List<HdJob>? = withContext(Dispatchers.IO) {
+        val info = session.index.resolve(key)?.takeUnless { it.pendingDownload } ?: return@withContext null
+        val policy = qualityProvider()
+        val layers = desiredLayers(chosen, session.index.versionId, setOf(key))[key].orEmpty()
+        if (!policy.permits(key) || !ArtworkQuality.scalable(key) || layers.any { it.file.kind != FileKind.BUNDLE }) return@withContext null
+        val original = pristineOriginal(session, info) ?: return@withContext null
+        if (!BundleFile.isUnityFs(original)) return@withContext null
+        val base = readForApply { BundleFile.read(original) }
+        if (base.serializedNodes.size != 1) return@withContext null
+        BundleMerger.waitingPages(base, mergeLayers(session, layers), codec.with(ready), policy.excluded(key))
+    }
 
     /** Compares the game with what this app last wrote. */
     suspend fun check(
@@ -609,9 +692,12 @@ class ApplyEngine(
     /** Only a missing record can be an interrupted write. Never fall back to a superseded record. */
     private fun interruptedOriginal(session: GameSession, info: AbInfo, saved: Map<String, List<BackupEntry>>): Original? {
         val entry = saved[info.logical.lowercase()]?.filter { it.revision == null || it.revision == info.revision }
-            ?.maxByOrNull { it.savedAt } ?: return null
-        val bytes = backups.read(session.server, entry.md5) ?: return null
-        return Original(bytes, entry.md5, OriginalLocation.DOWNLOADED, saved = true)
+            ?.maxByOrNull { it.savedAt }
+        if (entry != null) backups.read(session.server, entry.md5)?.let { return Original(it, entry.md5, OriginalLocation.DOWNLOADED, saved = true) }
+        // A file only the APK has is never backed up: the APK is its backup.
+        val shipped = session.originals.readFromApk(info.name) ?: return null
+        val md5 = Hashes.md5(shipped)
+        return if (info.lists(md5)) Original(shipped, md5, OriginalLocation.APK, saved = true) else null
     }
 
     /**
@@ -679,7 +765,7 @@ class ApplyEngine(
 
     private class Built(
         val output: BundleOutput?, val warnings: List<String> = emptyList(), val deltas: Map<String, Set<Long>> = emptyMap(),
-        val enhanced: Int = 0, val types: Map<String, Int> = emptyMap(),
+        val enhanced: Int = 0, val waiting: Int = 0, val types: Map<String, Int> = emptyMap(),
     )
 
     private inline fun readForApply(modName: String? = null, read: () -> BundleFile): BundleFile {
@@ -697,6 +783,22 @@ class ApplyEngine(
         !file.textureOnly && file.comparisonVersion < COMPARISON_VERSION &&
             (file.platform in setOf(5, 19) || file.platform == 13 && file.deltaVersion == version)
 
+    /** Each version's file is parsed and let go of at once, and the merge empties the parsed bundles as
+     * it takes their data: a voice mod of a hundred megabytes otherwise does not fit the heap. */
+    private fun mergeLayers(session: GameSession, layers: List<LibraryMod>): List<MergeLayer> =
+        layers.map { mod ->
+            val file = library.fileOf(mod.info)
+            MergeLayer(mod.id, {
+                readForApply(mod.info.name) {
+                    val mismatch: (() -> Nothing)? = if (mod.info.cut || mod.file.textureOnly) {
+                        { throw IOException(texts.get(R.string.parts_refresh)) }
+                    } else null
+                    library.opened.open(file, mod.file, preview = false, mismatch)
+                }
+            }, mod.file.delta?.takeUnless { needsComparison(mod.file, session.index.versionId) }?.toSet(),
+                mod.only, textureOnly = mod.file.textureOnly)
+        }
+
     private fun build(session: GameSession, original: ByteArray, layers: List<LibraryMod>, enhance: Boolean, excluded: Set<String> = emptySet()): Built {
         val files = layers.map { it to library.fileOf(it.info) }
         // Never silently fall back to replacing a Unity bundle with raw bytes (or vice versa).
@@ -709,19 +811,7 @@ class ApplyEngine(
             return Built(bytes.takeUnless { it.contentEquals(original) }?.let(::BundleOutput), types = mapOf("RawFile" to 1))
         }
         val base = readForApply { BundleFile.read(original) }
-        // Each version's file is parsed and let go of at once, and the merge empties the parsed bundles as
-        // it takes their data: a voice mod of a hundred megabytes otherwise does not fit the heap.
-        val mergeLayers = files.map { (mod, file) ->
-            MergeLayer(mod.id, {
-                readForApply(mod.info.name) {
-                    val mismatch: (() -> Nothing)? = if (mod.info.cut || mod.file.textureOnly) {
-                        { throw IOException(texts.get(R.string.parts_refresh)) }
-                    } else null
-                    library.opened.open(file, mod.file, preview = false, mismatch)
-                }
-            }, mod.file.delta?.takeUnless { needsComparison(mod.file, session.index.versionId) }?.toSet(),
-                mod.only, textureOnly = mod.file.textureOnly)
-        }
+        val mergeLayers = mergeLayers(session, layers)
         val result = try {
             BundleMerger.merge(base, mergeLayers, consume = true, codec = codec,
                 enhance = enhance && base.serializedNodes.size == 1, excludedParts = excluded)
@@ -733,7 +823,8 @@ class ApplyEngine(
         val warnings = result.layers.flatMap { report -> report.warnings.map { "${names[report.id]}: $it" } } +
             // Two parts only meet in an object that is the same in both or that a tie was not known for.
             result.conflicts.map { "shared object ${it.pathId} ${it.name}: ${it.layers.mapNotNull(names::get).joinToString(" / ")}" }
-        return Built(result.output, warnings, result.layers.associate { it.id to it.completeDelta }, result.enhancedPages, result.changedTypes)
+        return Built(result.output, warnings + listOfNotNull(if (result.unfit > 0) "hd-memory: ${result.unfit}" else null),
+            result.layers.associate { it.id to it.completeDelta }, result.enhancedPages, result.waiting.size, result.changedTypes)
     }
 
     private fun isUnityFs(file: java.io.File): Boolean {
@@ -751,5 +842,12 @@ class ApplyEngine(
                 else info.copy(file = info.file.copy(delta = delta.sorted(), deltaVersion = versionId, comparisonVersion = COMPARISON_VERSION))
             }
         }
+    }
+
+    companion object {
+        /** Raised when enlarged pages have to be made again whatever their model. */
+        private const val HD_VERSION = 3
+        private const val WRITE_RESERVE = 32L * 1024 * 1024
+        private const val HD_RESERVE = 512L * 1024 * 1024
     }
 }

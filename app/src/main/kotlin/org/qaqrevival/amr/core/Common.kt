@@ -71,6 +71,29 @@ internal fun File.writeAtomically(write: (java.io.OutputStream) -> Unit) {
     }
 }
 
+private val File.previous get() = File(parentFile, "$name.bak")
+
+/** For records nothing else can restore: on the disk before it counts, with the one before kept beside it. */
+internal fun File.writeDurably(write: (java.io.OutputStream) -> Unit) {
+    parentFile?.mkdirs()
+    val temp = File(parentFile, ".$name.tmp")
+    java.io.FileOutputStream(temp).use { out ->
+        write(out)
+        out.flush()
+        // Not every file system knows this. The rename below still keeps the file whole.
+        runCatching { out.fd.sync() }
+    }
+    if (isFile) {
+        previous.delete()
+        renameTo(previous)
+    }
+    if (!temp.renameTo(this)) throw java.io.IOException("Cannot write $path")
+}
+
+/** Reads what [writeDurably] wrote; the copy before it when the file is damaged or gone, null without either. */
+internal fun <T : Any> File.readDurably(read: (InputStream) -> T): T? =
+    listOf(this, previous).firstNotNullOfOrNull { file -> if (!file.isFile) null else runCatching { file.inputStream().use(read) }.getOrNull() }
+
 fun File.writeTextAtomically(text: String) = writeAtomically(text.toByteArray(Charsets.UTF_8))
 
 fun newId(): String {

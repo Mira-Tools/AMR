@@ -1,5 +1,6 @@
 package org.qaqrevival.amr.unity.bundle
 
+import org.qaqrevival.amr.unity.NativeKernels
 import org.qaqrevival.amr.unity.compress.Codecs
 import org.qaqrevival.amr.unity.compress.CompressionType
 import org.qaqrevival.amr.unity.compress.Lz4
@@ -96,8 +97,8 @@ class BundleFile(
 
         // Blocks are cut straight from the nodes, one block's worth at a time: joining the nodes
         // first would hold a large bundle (a voice mod runs to a hundred megabytes) twice.
-        data class Block(val uncompressed: Int, val payload: ByteArray, val flags: Int, val offset: Int = 0) {
-            val size get() = if (flags == 0) uncompressed else payload.size
+        class Block(val uncompressed: Int, val payload: ByteArray, val flags: Int, val offset: Int = 0, packed: Int = payload.size) {
+            val size = if (flags == 0) uncompressed else packed
         }
         val blocks = ArrayList<Block>()
         val capacity = minOf(blockSize, total.toInt())
@@ -130,7 +131,12 @@ class BundleFile(
                 at += count
             }
         }
-        for ((index, node) in nodes.withIndex()) {
+        if (encoder != null && blockSize == DEFAULT_BLOCK_SIZE && NativeKernels.available) {
+            val pieces = nodes.flatMap { segments[it] ?: listOf(ByteRegion(it.data)) }.filter { it.size > 0 }
+            parallelBlocks(pieces, blockSize) { size, payload, packed ->
+                blocks += if (packed) Block(size, payload.bytes, compression, payload.offset, payload.size) else Block(size, payload.bytes, 0, payload.offset)
+            }
+        } else for ((index, node) in nodes.withIndex()) {
             val last = index == nodes.lastIndex
             val slices = segments[node]
             if (slices == null) append(node.data, 0, node.data.size, last)
@@ -192,6 +198,64 @@ class BundleFile(
             at += block.size
         }
         return BundleOutput(head.toByteArray(), payloads, at)
+    }
+
+    /** Cuts the joined [pieces] into blocks, a few megabytes at a time on several threads. A block that does
+     * not get smaller borrows its source, or a copy when it crosses pieces. */
+    private fun parallelBlocks(pieces: List<ByteRegion>, blockSize: Int, emit: (Int, ByteRegion, Boolean) -> Unit) {
+        val window = blockSize * 64
+        var piece = 0
+        var inside = 0
+        while (piece < pieces.size) {
+            val part = ArrayList<ByteRegion>()
+            var filled = 0
+            while (piece < pieces.size && filled < window) {
+                val source = pieces[piece]
+                val count = minOf(window - filled, source.size - inside)
+                part += ByteRegion(source.bytes, source.offset + inside, count)
+                filled += count
+                inside += count
+                if (inside == source.size) {
+                    piece++
+                    inside = 0
+                }
+            }
+            val sizes = IntArray((filled + blockSize - 1) / blockSize)
+            val spans = IntArray(part.size * 2) { if (it % 2 == 0) part[it / 2].offset else part[it / 2].size }
+            val packed = NativeKernels.compressBlocks(Array(part.size) { part[it].bytes }, spans, blockSize, sizes)
+                ?: throw UnityFormatException("Cannot compress bundle")
+            var at = 0
+            var from = 0
+            var start = 0
+            for ((i, size) in sizes.withIndex()) {
+                val length = minOf(blockSize, filled - i * blockSize)
+                // Follow the pieces to where this block begins.
+                while (start + part[from].size <= i * blockSize) start += part[from++].size
+                if (size > 0) {
+                    emit(length, ByteRegion(packed, at, size), true)
+                    at += size
+                    continue
+                }
+                val offset = i * blockSize - start
+                val source = part[from]
+                if (source.size - offset >= length) {
+                    emit(length, ByteRegion(source.bytes, source.offset + offset, length), false)
+                    continue
+                }
+                val joined = ByteArray(length)
+                var done = 0
+                var k = from
+                var skip = offset
+                while (done < length) {
+                    val count = minOf(length - done, part[k].size - skip)
+                    System.arraycopy(part[k].bytes, part[k].offset + skip, joined, done, count)
+                    done += count
+                    k++
+                    skip = 0
+                }
+                emit(length, ByteRegion(joined), false)
+            }
+        }
     }
 
     companion object {
@@ -344,6 +408,40 @@ class BundleFile(
             }
         }
 
+        /** Unpacks the blocks from [first] on that belong to one node as a whole, on several threads.
+         * Returns how many there were; a single one is not worth the way there. */
+        private inline fun unpackRun(
+            source: ByteArray, nodeStart: Long, target: ByteArray, first: Int, position: Int, start: Long,
+            sizes: IntArray, packedSizes: IntArray, flags: IntArray, alone: (Long, Long) -> Boolean,
+        ): Int {
+            val table = ArrayList<Int>()
+            var at = position
+            var out = start
+            var i = first
+            while (i < sizes.size) {
+                val packed = packedSizes[i]
+                val size = sizes[i]
+                val kind = when (flags[i] and 0x3F) {
+                    CompressionType.NONE -> 0
+                    CompressionType.LZ4, CompressionType.LZ4HC -> 1
+                    CompressionType.LZ4AK, CompressionType.LZ4AK_ALT -> 2
+                    else -> break
+                }
+                if (packed <= 0 || size <= 0 || packed > source.size - at || out < nodeStart || out + size > nodeStart + target.size || !alone(out, out + size)) break
+                table += at
+                table += packed
+                table += (out - nodeStart).toInt()
+                table += size
+                table += kind
+                at += packed
+                out += size
+                i++
+            }
+            if (i - first < 4) return 0
+            if (!NativeKernels.decodeBlocks(source, target, table.toIntArray())) throw UnityFormatException("Invalid LZ4 block")
+            return i - first
+        }
+
         private fun read(
             input: BundleInput, skip: ((String, Int) -> Boolean)?, checks: Map<String, Sink>? = null,
             ranges: List<StreamRange>? = null, retained: Long = 0,
@@ -422,9 +520,21 @@ class BundleFile(
             }.toMutableList()
             // Every block goes straight into the nodes it belongs to; the data is never held as one stream beside them.
             var out = 0L
+            val direct = if (checks == null) input.whole() else null
+            var ready = 0
             for (i in 0 until blockCount) {
                 val packed = compressedSizes[i]
                 val size = uncompressedSizes[i]
+                if (direct != null && i >= ready) {
+                    val node = entries.indices.singleOrNull { sizes[it] > 0 && entries[it].offset < out + size && entries[it].offset + entries[it].size > out }
+                    if (node != null) ready = i + unpackRun(direct, node.let(entries::get).offset, nodes[node].data, i, position, out,
+                        uncompressedSizes, compressedSizes, blockFlags) { from, to -> entries.indices.all { it == node || sizes[it] == 0 || entries[it].offset >= to || entries[it].offset + entries[it].size <= from } }
+                }
+                if (i < ready) {
+                    position += packed
+                    out += size
+                    continue
+                }
                 if (position < 0 || packed < 0 || size < 0 || packed > input.size - position) throw UnityFormatException("Truncated block $i")
                 val end = out + size
                 val wanted = entries.indices.filter { sizes[it] > 0 && entries[it].offset < end && entries[it].offset + entries[it].size > out }

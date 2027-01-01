@@ -2,7 +2,9 @@
 name = "amr_native"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.93"
 publish = false
+build = "build.rs"
 
 [lib]
 crate-type = ["cdylib"]
@@ -10,10 +12,14 @@ crate-type = ["cdylib"]
 [dependencies]
 bcdec_rs = "0.2.0"
 jni-sys = "=0.3.0"
+texture2ddecoder = "=0.1.2"
 # Imported archives (archive.rs).
 lzma-rust2 = { version = "=0.27.0", default-features = false, features = ["std", "optimization", "xz"] }
 ruzstd = { version = "=0.9.1", default-features = false, features = ["std"] }
 sevenz-rust2 = { version = "=0.30.0", default-features = false, features = ["aes256", "bzip2", "deflate", "ppmd"] }
+
+[build-dependencies]
+cc = { version = "1", features = ["parallel"] }
 
 [profile.release]
 strip = true

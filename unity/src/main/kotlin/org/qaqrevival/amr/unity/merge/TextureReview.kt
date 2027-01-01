@@ -1,19 +1,23 @@
 package org.qaqrevival.amr.unity.merge
 
+import org.qaqrevival.amr.unity.NativeKernels
 import org.qaqrevival.amr.unity.assets.BundleContents
 import org.qaqrevival.amr.unity.assets.SpineEntry
 import org.qaqrevival.amr.unity.assets.TextureData
 import org.qaqrevival.amr.unity.assets.TextureFormat
 import org.qaqrevival.amr.unity.assets.TextureQuality
+import org.qaqrevival.amr.unity.assets.Textures
+import org.qaqrevival.amr.unity.hd.HdJob
+import org.qaqrevival.amr.unity.hd.HdPages
 import org.qaqrevival.amr.unity.merge.PartDifferences.Side
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** One open comparison, with pixels decoded for the currently visible page only.
- * With no right bundle, run the game enhancement on an independent copy. */
+ * With no right bundle, the other side is the enlargement of the same page. */
 class TextureReview(
     val source: BundleContents, val other: BundleContents?, key: String?,
-    preferred: Set<Long> = emptySet(), private val original: BundleContents? = null,
+    preferred: Set<Long> = emptySet(),
     private val previewPage: ((TextureData, Int) -> Surface?)? = null,
 ) {
     private val story = key?.substringBefore(':') == BundleParts.STORY
@@ -28,7 +32,14 @@ class TextureReview(
         val originalSpine get() = first.spine
         val incomingSpine get() = second?.spine
     }
-    class Pairing(val before: Surface, val after: Surface, val factor: Int, val sampled: Boolean = false)
+    /** The stored textures of one side, to be shown at their full size without passing through the Java heap. */
+    class Detail(val color: TextureData, val mask: TextureData?, val premultiplied: Boolean)
+
+    /** @param waiting the enlargement that is not computed yet; both sides show the page as it is until then. */
+    class Pairing(
+        val before: Surface, val after: Surface, val enlarged: Boolean, val sampled: Boolean = false,
+        val waiting: HdJob? = null, val details: Pair<Detail, Detail>? = null,
+    )
 
     val options: List<Option> = buildList {
         if (right != null && (left.pages.name.isBlank() || left.pages.name != right.pages.name)) return@buildList
@@ -122,16 +133,15 @@ class TextureReview(
             if (page.mask != null) {
                 val mask = side.pages.read(page.mask) ?: return null
                 val alpha = sampleRgba(mask, limit) ?: preview(mask, limit) ?: return null
-                org.qaqrevival.amr.unity.assets.Textures.applyAlphaInPlace(sample.data, alpha.data, sample.w, sample.h, alpha.w, alpha.h)
+                Textures.applyAlphaInPlace(sample.data, alpha.data, sample.w, sample.h, alpha.w, alpha.h)
             }
-            val pma = page.pair.premultiplied && org.qaqrevival.amr.unity.assets.TextureQuality.looksPremultiplied(sample.data)
+            val pma = page.pair.premultiplied && TextureQuality.looksPremultiplied(sample.data)
             return Surface(sample.w, sample.h, sample.data, pma)
         }
         val a = decode(option.first, left) ?: return null
-        // A single source has no precomputed HD counterpart. Show and identify
-        // the original alone rather than inventing an enhancement of a thumbnail.
+        // Without a second bundle there is only the original to show.
         val b = if (peer == null) a else decode(option.second ?: return null, peer) ?: return null
-        return Pairing(a, b, 0, sampled = true)
+        return Pairing(a, b, false, sampled = true)
     }
 
     fun sourceSizes(index: Int): Pair<Pair<Int,Int>, Pair<Int,Int>> {
@@ -153,16 +163,40 @@ class TextureReview(
     }
 
     private fun full(item: Option, codec: TextureCodec, check: () -> Unit): Pairing? {
-        val page = item.first
         check()
-        val a = page.pixels(left.pages::read, codec) ?: return null
+        val a = item.first.pixels(left.pages::read, codec) ?: return null
         check()
-        if (right != null) {
-            val b = item.second!!.pixels(right.pages::read, codec) ?: return null
-            return Pairing(a, b, 0)
-        }
-        val factor = page.qualityFactor(left.pages.read(page.id) ?: return null, left.pages.shared)
-        return Pairing(a, if (factor == 0) a else page.enhance(a, factor, original, codec), factor)
+        val b = if (right == null) a else item.second!!.pixels(right.pages::read, codec) ?: return null
+        return Pairing(a, b, false)
+    }
+
+    /** What enlarging this page would be asked to do; null for one that is dense enough or has to keep its size. */
+    fun enlargement(index: Int): HdJob? {
+        val page = options.getOrNull(index)?.first ?: return null
+        return page.enlargement(page.source(left.pages::read) ?: return null)
+    }
+
+    /** The page beside its enlargement: the one in the other bundle, or the one [ready] has. */
+    fun enlarged(index: Int, ready: HdPages?, check: () -> Unit = {}): Pairing? {
+        val item = options.getOrNull(index) ?: return null
+        val source = item.first.source(left.pages::read) ?: return null
+        val job = if (right == null) enlargement(index) else null
+        val target = if (right != null) item.second!!.source(right.pages::read) ?: return null
+            else job?.let { ready?.lookup(it) }?.let { packed ->
+                PageSource(packed.colorTexture(source.color.pathId, item.name), packed.maskTexture(0, item.name), source.premultiplied)
+            }
+        check()
+        val a = source.reduced(DIFFERENCE_SIDE) ?: return null
+        check()
+        val b = if (target == null) a else target.reduced(DIFFERENCE_SIDE) ?: return null
+        fun detail(page: PageSource) = Detail(page.color, page.mask, page.premultiplied)
+        return Pairing(a, b, target != null && target.color.width > source.color.width,
+            waiting = job.takeIf { target == null }, details = detail(source) to detail(target ?: source))
+    }
+
+    private companion object {
+        /** Differences are marked on a grid of at most this many cells a side in any case. */
+        const val DIFFERENCE_SIDE = 2048
     }
 }
 
@@ -179,6 +213,7 @@ fun sampleRgba(texture: TextureData, limit: Int = 1536): Surface? {
     val payload = texture.region
     val data = payload.bytes
     val out = IntArray(width*height)
+    if (NativeKernels.available) return if (NativeKernels.readTexture(data, Textures.info(texture), width, 0, out)) Surface(width, height, out, false) else null
     for (y in 0 until height) for (x in 0 until width) {
         var r = 0L; var g = 0L; var b = 0L; var a = 0L
         val x0 = x*w/width
@@ -238,6 +273,13 @@ class DifferenceMask private constructor(
             val width = (a.w + stride - 1) / stride
             val height = (a.h + stride - 1) / stride
             val mask = ByteArray(width * height)
+            if (NativeKernels.available) {
+                check()
+                val found = IntArray(3)
+                if (!NativeKernels.differences(a.data, a.w, a.pma, b.data, b.w, b.pma, stride, mask, found)) return null
+                val at = found[2]
+                return DifferenceMask(width, height, mask, found[1], found[0], (at % a.w + 0.5f) / a.w, (at / a.w + 0.5f) / a.h)
+            }
             val resize = a.w != b.w || a.h != b.h
             fun coords(n: Int, src: Int) = IntArray(n) {
                 (((it * 2L + 1) * src * 128 / n).toInt() - 128).coerceIn(0, (src - 1) * 256)

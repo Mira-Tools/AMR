@@ -53,8 +53,16 @@ data class ArtworkQuality(
     }
 
     companion object {
-        fun supports(path: String) = ContentTypes.classify(path) in types
-        fun supportsMod(path: String) = ContentTypes.classify(path) !in audio
+        fun supports(path: String) = scalable(path) && ContentTypes.classify(path) in types
+        fun supportsMod(path: String) = scalable(path) && ContentTypes.classify(path) !in audio
+
+        /** Icons and half figures are copied into an atlas while the game runs, by the pixel. They keep their size. */
+        fun scalable(path: String): Boolean {
+            val p = path.lowercase()
+            return !p.startsWith("spritepack/") && !p.startsWith("ui/") &&
+                (!p.startsWith("arts/ui/") || p.startsWith("arts/ui/namecardskin/") || p.startsWith("arts/ui/homebackground/"))
+        }
+
         private val audio = setOf(ContentTypes.VOICE, ContentTypes.SOUND, ContentTypes.MUSIC)
         private val types = setOf(ContentTypes.ORIGINAL, ContentTypes.SKIN, ContentTypes.DYNAMIC, ContentTypes.CG,
             ContentTypes.STORY, ContentTypes.CHIBI, ContentTypes.ENEMY, ContentTypes.HOME, ContentTypes.NAMECARD, ContentTypes.AVATAR)

@@ -758,9 +758,6 @@
     <string name="warning_pc_textures">%1$s 是 Windows 资源包。仅移植匹配的贴图，保留 Android 材质、骨骼和图集。</string>
     <string name="quality_on">增强游戏内贴图</string>
     <string name="quality_off">撤销游戏内增强</string>
-    <string name="quality_count">%1$s · 已增强 %2$d 张贴图</string>
-    <string name="quality_explain">将从原版和已启用的 MOD 重建整个 %1$s，对符合条件的贴图平滑边缘并锐化，能安全放大的小图最多放大 2 倍。会增加存储和内存用量，可在这里撤销。</string>
-    <string name="quality_restore">将从原版和使用中的 MOD 重建 %1$s，移除贴图增强，保留 MOD。</string>
     <string name="quality_unavailable">此资源包没有可安全增强的低分辨率贴图。</string>
     <string name="compare_textures">对比贴图</string>
     <string name="compare_choose">选择与「%1$s」对比的版本</string>
@@ -793,13 +790,8 @@
     <string name="quality_operator_hint">包括所有形态与皮肤，保留单独关闭的部位</string>
     <string name="quality_group">资源高清化</string>
     <string name="quality_master">高清总开关</string>
-    <string name="quality_master_hint">默认增强全部 MOD 的预览和游戏贴图。关闭时停用全部增强，重新开启会保留角色和部位的例外。</string>
-    <string name="quality_all">同步全部游戏贴图</string>
-    <string name="quality_all_summary">将高清设置应用到已下载的原版资源和已启用的 MOD</string>
-    <string name="quality_all_confirm">将逐包备份并重建已下载的游戏贴图，可能耗时较长并占用大量存储空间。可随时停止，已完成的部分会保留。</string>
-    <string name="quality_storage">存储空间不足，已停止处理后续资源。</string>
-    <string name="quality_stopped">已停止，已完成的资源会保留。</string>
-    <string name="quality_stop">停止处理</string>
+    <string name="quality_master_hint">在后台把使用中的 MOD 贴图放大到最多 2 倍。关闭再打开会保留角色和部位的例外。</string>
+    <string name="quality_all">处理更多贴图</string>
     <string name="compare_reference">换参照</string>
     <string name="compare_before">高清前</string>
     <string name="compare_written">游戏内</string>

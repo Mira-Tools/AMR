@@ -154,7 +154,7 @@ class ViewerFile(
 class Pixels(val width: Int, val height: Int, val argb: IntArray, val premultiplied: Boolean = false)
 
 /**
- * What the viewer needs from the platform: texture decoding (the GPU on Android), pictures,
+ * What the viewer needs from the platform: texture decoding, pictures,
  * drawing triangle meshes and playing sound.
  */
 interface ViewerMedia {
@@ -166,8 +166,15 @@ interface ViewerMedia {
      */
     fun decode(texture: TextureData, maxSide: Int): Pixels?
 
-    /** Optional upload for unmasked pages that need neither scaling nor enhancement. */
-    fun atlasPage(texture: TextureData, premultiplied: Boolean): ImageBitmap? = null
+    /** The enlarged pages that are ready. Looking at one never computes it. */
+    val hd: org.qaqrevival.amr.unity.hd.HdPages? get() = null
+
+    /**
+     * Reads a page with its mask straight into a picture; null where the platform goes through [decode].
+     * @param spareMask the mask counts only where the page has no transparency of its own.
+     * @param crop x, y, width and height of the part to show, in pixels of the page.
+     */
+    fun page(texture: TextureData, mask: TextureData?, spareMask: Boolean, premultiplied: Boolean, maxSide: Int, crop: IntArray? = null): ImageBitmap? = null
 
     fun image(pixels: Pixels): ImageBitmap
 

@@ -19,8 +19,6 @@ class TextureDecodeTest {
         assertArrayEquals(Textures.decodeSoftware(owned), Textures.decodeSoftware(slice))
         assertArrayEquals(sampleRgba(owned, 2)!!.data, sampleRgba(slice, 2)!!.data)
         assertSame(bytes, slice.region.bytes)
-        assertEquals(7, slice.buffer(48)!!.get().toInt())
-        assertNull(slice.buffer(49))
         assertArrayEquals(owned.data, slice.data)
         val short = TextureData(1, "a", 3, 4, TextureFormat.RGBA32, ByteRegion(bytes, 7, 47))
         assertNull(Textures.decodeScaled(short, 2))

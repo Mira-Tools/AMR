@@ -1,0 +1,4 @@
+[submodule "vendor/arknights-tools"]
+	path = vendor/arknights-tools
+	url = https://github.com/Mira-Tools/Arknights-Mod-Tools
+	branch = main

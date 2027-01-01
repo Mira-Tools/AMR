@@ -13,20 +13,6 @@ import org.qaqrevival.amr.unity.serialized.UnityString
 
 class TextureQualityTest {
     @Test
-    fun splitCoverageLimitsAnOverbrightSeamWithoutChangingOpaqueDetails() {
-        val fill = 0xffc89357.toInt()
-        val data = intArrayOf(fill, 0x80807763.toInt(), 0, 0x40291917, 0x40291917)
-        TextureQuality.repairSplitEdges(data, 5, 1)
-        assertEquals(fill, data[0])
-        assertEquals(128, data[1] ushr 24)
-        assertTrue((data[1] ushr 16 and 255) in 100..104)
-        assertTrue((data[1] ushr 8 and 255) in 72..76)
-        assertTrue((data[1] and 255) in 42..46)
-        assertEquals(0x40291917, data[3])
-        assertEquals(0x40291917, data[4])
-    }
-
-    @Test
     fun stageTwoIsIndependentOfTheHalfPortraitAndModels() {
         val source = System.getProperty("amr.chararts")?.let(::File)
         assumeTrue(source != null)
@@ -88,7 +74,7 @@ class TextureQualityTest {
         val after = SerializedFile.read(out.serializedNodes.single().data)
         for (obj in sf.objects) {
             if (obj.classId != ClassId.TEXTURE_2D) {
-                assertArrayEquals(obj.data, after.objectByPathId(obj.pathId)!!.data)
+                if (!showsAnyOf(sf, obj, ids)) assertArrayEquals(obj.data, after.objectByPathId(obj.pathId)!!.data)
                 continue
             }
             val t = Textures.extract(after, obj.pathId, out.resourceMap())!!
@@ -104,21 +90,6 @@ class TextureQualityTest {
         val remaining = BundleMerger.prepareArtwork(base, layout.name, listOf(wrong, inputs.first()), codec) { key, _ -> failures += key }
         assertEquals(listOf(expected[1]), failures)
         assertEquals(pages.getValue(expected[0]).single().ids, remaining!!.textures)
-    }
-
-    @Test
-    fun colourDoesNotLeakFromTransparentPadding() {
-        val src = intArrayOf(0xffff0000.toInt(), 0x000000ff)
-        val out = TextureQuality.enhance(src, 2, 1, 2, false)
-        assertEquals(8, out.size)
-        for (p in out) if (p ushr 24 > 0) assertEquals(0xff0000, p and 0xffffff)
-        assertTrue(out[1] ushr 24 in 1..254)
-        assertTrue(out[1] ushr 24 > out[2] ushr 24)
-        val premultiplied = TextureQuality.enhance(intArrayOf(0x70700000, 0), 2, 1, 2, true)
-        for (p in premultiplied) assertEquals(p ushr 24, p ushr 16 and 255)
-        assertEquals(1, TextureQuality.scale(512, 512, 2048, fixed = true))
-        assertEquals(2, TextureQuality.scale(512, 512, 2048))
-        assertEquals(0, TextureQuality.scale(4096, 4096, 4096))
     }
 
     @Test
@@ -160,6 +131,9 @@ class TextureQualityTest {
         assertTrue(stock.covers("a.ab", tex(7, 2)))
         assertFalse(stock.contains("b.ab", tex(7, 1)))
     }
+
+    private fun showsAnyOf(file: SerializedFile, obj: org.qaqrevival.amr.unity.serialized.ObjectInfo, pages: Set<Long>) =
+        obj.classId == ClassId.SPRITE && org.qaqrevival.amr.unity.hd.SpriteFit.page(ParsedObject(file, obj).value) in pages
 
     /** Optional: `amr.bundles` is the PC's bundle folder. Its own artwork stands in for the phone's. */
     @Test
@@ -235,10 +209,7 @@ class TextureQualityTest {
         val partial = BundleMerger.merge(base, listOf(MergeLayer("test", pc, changed, setOf(key))),
             codec = TextureCodec(stock), enhance = true)
         assertEquals(split.ids, partial.layers.single().delta)
-        assertEquals(1, partial.enhancedPages)
-        val enhanced = BundleFile.read(partial.bytes!!)
-        val hd = SerializedFile.read(enhanced.serializedNodes.single().data)
-        assertEquals(layout.read(split.id)!!.width * 2, Textures.extract(hd, split.id, enhanced.resourceMap())!!.width)
+        assertEquals(0, partial.enhancedPages)
         val result = BundleMerger.merge(base, listOf(MergeLayer("test", pc, changed)), codec = codec)
         val output = BundleFile.read(result.bytes!!)
         val after = SerializedFile.read(output.serializedNodes.single().data)
@@ -247,7 +218,7 @@ class TextureQualityTest {
         val dest = Pages(sf, base.resourceMap()).entries
         for (obj in sf.objects) {
             if (obj.classId != ClassId.TEXTURE_2D) {
-                assertArrayEquals(obj.data, after.objectByPathId(obj.pathId)!!.data)
+                if (!showsAnyOf(sf, obj, changed)) assertArrayEquals(obj.data, after.objectByPathId(obj.pathId)!!.data)
                 continue
             }
             val got = Textures.extract(after, obj.pathId, output.resourceMap())!!
@@ -255,9 +226,10 @@ class TextureQualityTest {
                 assertArrayEquals(Textures.extract(sf, obj.pathId, base.resourceMap())!!.data, got.data)
             } else {
                 val page = listOf(split, bc7, art).first { obj.pathId in it.ids }
-                assertEquals(if (obj.pathId == dest.getValue(page.id).mask) 63 else 4, got.format)
+                val block = if (obj.pathId == dest.getValue(page.id).mask) 6 else PackedPage.block(got.width, got.height)
+                assertEquals(PackedPage.format(block), got.format)
                 assertEquals(layout.read(page.id)!!.width, got.width)
-                assertEquals(got.width * got.height * (if (got.format == 63) 1 else 4), got.data.size)
+                assertEquals((got.width + block - 1) / block * ((got.height + block - 1) / block) * 16, got.data.size)
             }
         }
     }

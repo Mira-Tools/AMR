@@ -35,10 +35,16 @@ import org.qaqrevival.amr.privileged.RemoteEntry
 import org.qaqrevival.amr.unity.assets.ClassId
 import org.qaqrevival.amr.unity.assets.ParsedObject
 import org.qaqrevival.amr.unity.assets.StreamRefs
+import org.qaqrevival.amr.unity.assets.PackedPage
+import org.qaqrevival.amr.unity.assets.Raster
 import org.qaqrevival.amr.unity.assets.Textures
 import org.qaqrevival.amr.unity.assets.resourceMap
 import org.qaqrevival.amr.unity.bundle.BundleFile
 import org.qaqrevival.amr.unity.bundle.BundleNode
+import org.qaqrevival.amr.unity.hd.HdCompute
+import org.qaqrevival.amr.unity.hd.HdControl
+import org.qaqrevival.amr.unity.hd.HdJobFile
+import org.qaqrevival.amr.unity.hd.HdStore
 import org.qaqrevival.amr.unity.merge.BundleMerger
 import org.qaqrevival.amr.unity.merge.BundleParts
 import org.qaqrevival.amr.unity.merge.TextureCodec
@@ -145,8 +151,9 @@ class EngineFlowTest {
         assertTrue(file.setLastModified(modified))
         assertEquals("two", store.load(server).versionId)
         assertEquals("", store.load(GameServer.BILIBILI).versionId)
+        // The copy kept beside it stands in for a lost file.
         assertTrue(file.delete())
-        assertEquals("", store.load(server).versionId)
+        assertEquals("one", store.load(server).versionId)
     }
 
     /** Same original.ab + mod.ab fixture as LargeMergeTest, with an open preview and real backup files. */
@@ -180,66 +187,122 @@ class EngineFlowTest {
         assertEquals(Hashes.file("MD5", original), Hashes.file("MD5", target))
     }
 
+    /** A killed run saves nothing at its end. What it wrote is on record all the same, line by line. */
     @Test
-    fun qualityOnlySurvivesSyncAndRestoresExactly() = runBlocking {
-        val source = System.getProperty("amr.android")?.let(::File)
-        assumeTrue(source != null)
-        val original = source!!.readBytes()
-        val logical = "skinpack/char_002_amiya.ab"
-        val paths = GamePaths(GameServer.OFFICIAL, File(tmp, "storage").absolutePath)
-        writeGame(paths, logical, original, "v1")
-        val local = LocalFs()
-        val library = ModLibrary(File(tmp, "library"), File(tmp, "state/parts.json"))
+    fun aKilledRunKeepsWhatItWroteAndAFileOfTheApkIsNotStuck() = runBlocking {
+        val server = GameServer.OFFICIAL
+        val paths = GamePaths(server, File(tmp, "storage").absolutePath)
+        val names = listOf("chararts/char_002_amiya.ab", "chararts/char_003_kalts.ab", "chararts/char_010_chen.ab")
+        // The first file only comes with the APK. The others were downloaded.
+        val originals = names.associateWith { it.toByteArray() }
+        writeGame(paths, names[1], originals.getValue(names[1]), "v1")
+        File(paths.bundle(names[2])).apply { parentFile!!.mkdirs(); writeBytes(originals.getValue(names[2])) }
+        val rows = originals.entries.joinToString(",") { (name, bytes) -> """{"name":"$name","md5":"${Hashes.md5(bytes)}","abSize":${bytes.size}}""" }
+        val list = """{"versionId":"v1","abInfos":[$rows]}"""
+        File(paths.hotUpdateList).writeText(list)
+        val apk = File(tmp, "game.apk")
+        java.util.zip.ZipOutputStream(apk.outputStream()).use { zip ->
+            zip.putNextEntry(java.util.zip.ZipEntry(paths.apkBundlePrefix + names[0]))
+            zip.write(originals.getValue(names[0]))
+            zip.closeEntry()
+        }
+        val owned = OwnedFs()
+        class Killed : Error()
+        var writes = 0
+        val fs = object : GameFs by owned {
+            override fun writeAtomic(path: String, block: (OutputStream) -> Unit) {
+                if (++writes == 3) throw Killed()
+                owned.writeAtomic(path, block)
+            }
+        }
+        fun session(files: GameFs) = GameSession(server, null, files, GameIndex.parse(File(paths.hotUpdateList).readText()), paths,
+            org.qaqrevival.amr.game.OriginalSource(files, paths, apk.path))
+        val library = ModLibrary(File(tmp, "library"), File(tmp, "parts.json"))
         library.load()
-        // Exercise real serialized layouts without a GLES context. Only feed numerical
-        // test values for small pages, leaving unsupported large textures untouched.
-        val engine = ApplyEngine(library, BackupStore(File(tmp, "backups")), AppliedStore(File(tmp, "state")),
-            OperationLog(File(tmp, "log")), codecProvider = { TextureCodec { tex ->
-                if (tex.width > 512) null else IntArray(tex.width * tex.height) { 0xff445566.toInt() }
-            } }) { id, _ -> "text$id" }
-        fun session() = GameSession(GameServer.OFFICIAL, null, local, GameIndex.parse(File(paths.hotUpdateList).readText()), paths)
-        val sync = engine.sync(session(), emptyList(), quality = mapOf(logical to true))
-        assertEquals(sync.errors.toString(), listOf(logical), sync.written)
-        val record = engine.appliedState(GameServer.OFFICIAL).bundles.getValue(logical)
-        assertTrue(record.enhancedPages > 0)
-        assertTrue(record.layers.isEmpty())
-        val output = BundleFile.read(File(paths.bundle(logical)).readBytes())
-        val sf = SerializedFile.read(output.serializedNodes.single().data)
-        val textures = sf.objects.filter { it.classId == ClassId.TEXTURE_2D }.map { Textures.extract(sf, it.pathId, output.resourceMap())!! }
-        assertTrue(textures.any { it.width == 1024 && it.format == 4 })
-        assertTrue(textures.any { it.width == 1024 && it.format == 63 })
-        assertEquals(1, engine.sync(session(), emptyList()).unchanged)
-        assertEquals(listOf(logical), engine.sync(session(), emptyList(), quality = mapOf(logical to false)).restored)
-        assertArrayEquals(original, File(paths.bundle(logical)).readBytes())
-        assertTrue(engine.appliedState(GameServer.OFFICIAL).bundles.isEmpty())
+        for ((i, name) in names.withIndex()) {
+            val mod = byteArrayOf(9, i.toByte())
+            library.add(ModInfo("m$i", "M$i", file = ModFile("m.ab", name, FileKind.RAW, 2, Hashes.sha1(mod), Hashes.md5(mod))), mod)
+        }
+        library.choose(names.indices.map { "m$it" })
+        val state = File(tmp, "state")
+        // Nothing of the end of the run happens when the process is gone: keep only what was on disk at the third write.
+        val kept = File(tmp, "kept")
+        fun engine(dir: File) = ApplyEngine(library, BackupStore(File(tmp, "backups")), AppliedStore(dir), OperationLog(File(tmp, "log"))) { id, _ -> "text$id" }
+        val spy = object : GameFs by fs {
+            override fun writeAtomic(path: String, block: (OutputStream) -> Unit) {
+                if (writes == 2) state.copyRecursively(kept, overwrite = true)
+                fs.writeAtomic(path, block)
+            }
+        }
+        engine(state).sync(session(spy), library.chosen())
+        File(paths.hotUpdateList).writeText(list)
+
+        // With the journal the two written files are known.
+        assertEquals(names.take(2).toSet(), engine(kept).appliedState(server).bundles.keys)
+        // Without any record at all they are put back as well: one from the backups, one from the APK.
+        val blank = engine(File(tmp, "blank"))
+        assertEquals(names.take(2).toSet(), blank.restoreAll(session(owned)).restored.toSet())
+        assertFalse(File(paths.bundle(names[0])).exists())
+        assertArrayEquals(originals.getValue(names[1]), File(paths.bundle(names[1])).readBytes())
+        // And a run with the choices still standing lays them over the right originals.
+        assertEquals(3, blank.sync(session(owned), library.chosen()).written.size)
+        assertEquals(3, blank.restoreAll(session(owned)).restored.size)
+        assertFalse(File(paths.bundle(names[0])).exists())
+        assertArrayEquals(originals.getValue(names[2]), File(paths.bundle(names[2])).readBytes())
     }
 
     @Test
-    fun defaultHdAndNestedExclusionsPreserveTheActiveMod() = runBlocking {
-        val input = File(bundles, "skinpack__char_1012_skadi2.ab")
-        assumeTrue(bundles != null && input.isFile)
-        val bytes = input.readBytes()
-        val path = "skinpack/char_1012_skadi2.ab"
-        val part = "battle:char_1012_skadi2_boc#4"
-        val base = BundleFile.read(bytes)
-        val source = BundleContents.read(base)
-        val review = TextureReview(source, null, part)
-        assertTrue(BundleParts.inspect(bytes)!!.objects.keys.toString(), review.options.isNotEmpty())
-        val codec = TextureCodec { tex ->
-            Textures.decodeSoftware(tex) ?: if (tex.width <= 1024) IntArray(tex.width * tex.height) { -1 } else null
+    fun aDamagedRecordFallsBackToTheOneBefore() {
+        val server = GameServer.OFFICIAL
+        val dir = File(tmp, "state")
+        val file = File(dir, "applied-${server.packageName}.json")
+        val store = AppliedStore(dir)
+        store.save(server, store.load(server).copy(versionId = "one"))
+        store.save(server, store.load(server).copy(versionId = "two"))
+        for (damage in listOf("", "{\"versionId\":", "\u0000\u0000")) {
+            file.writeText(damage)
+            assertEquals("one", AppliedStore(dir).load(server).versionId)
         }
-        val pair = review.load(0, codec)!!
-        assertEquals(2, pair.factor)
-        assertEquals(pair.before.w * 2, pair.after.w)
-        val ids = BundleParts.inspect(bytes)!!.objects.getValue(part)
-        val node = base.serializedNodes.single()
-        val sf = SerializedFile.read(node.data)
+        assertTrue(file.delete())
+        assertEquals("one", AppliedStore(dir).load(server).versionId)
+        val backups = BackupStore(File(tmp, "backups"))
+        for ((i, name) in listOf("a.ab", "b.ab").withIndex()) {
+            backups.save(server, name, name, "v1", byteArrayOf(i.toByte()))
+            backups.prune(server, emptySet(), 5)
+        }
+        File(tmp, "backups/${server.packageName}/index.json").writeText("[")
+        assertEquals(listOf("a.ab"), BackupStore(File(tmp, "backups")).entries(server).map { it.logical })
+    }
+
+    /** Draws twice the size without a model. */
+    private class Lanczos : org.qaqrevival.amr.unity.hd.Upscaler {
+        var pages = 0
+        override fun enlarge(source: Raster, target: Raster, premultiplied: Boolean, regions: IntArray, control: HdControl): Boolean {
+            pages++
+            source.resize(target.width, target.height).use { target.buffer().put(it.buffer()) }
+            return !control.stopped
+        }
+    }
+
+    /**
+     * The whole way of enlarged artwork on an unmodified Android bundle with a changed texture: the Mod is in
+     * effect at once, the pages follow, and nothing of it is left when it is taken back.
+     * Runs with `-Pamr.native -Pamr.android=<skinpack of char_002_amiya>`.
+     */
+    @Test
+    fun aModIsAppliedAtOnceAndItsEnlargedPagesFollow() = runBlocking {
+        val source = System.getProperty("amr.android")?.let(::File)
+        assumeTrue(source != null && Raster.available)
+        val bytes = source!!.readBytes()
+        val path = "skinpack/char_002_amiya.ab"
+        val base = BundleFile.read(bytes)
+        val sf = SerializedFile.read(base.serializedNodes.single().data)
+        val (part, ids) = BundleParts.inspect(bytes)!!.objects.entries.first { it.key.startsWith("battle:") }
         val obj = sf.objects.first { it.pathId in ids && it.classId == ClassId.TEXTURE_2D }
         val parsed = ParsedObject(sf, obj)
         val ref = StreamRefs.find(parsed.tree!!.root, parsed.value).single { it.size > 0 }
         val payload = base.resourceMap().getValue(ref.nodeName)
-        val offset = ref.offset.toInt() + 8
-        payload[offset] = (payload[offset].toInt() xor 16).toByte()
+        payload[ref.offset.toInt() + 8] = (payload[ref.offset.toInt() + 8].toInt() xor 16).toByte()
         val modBytes = base.write()
         val paths = GamePaths(GameServer.OFFICIAL, File(tmp, "storage").absolutePath)
         writeGame(paths, path, bytes, "v1")
@@ -250,46 +313,112 @@ class EngineFlowTest {
         library.add(ModInfo("m", "test", file = file, parts = listOf(part)), modBytes)
         library.choose(listOf("m"))
         var policy = ArtworkQuality()
-        val engine = ApplyEngine(library, BackupStore(File(tmp, "backups")), AppliedStore(File(tmp, "state")),
-            OperationLog(File(tmp, "log")), codecProvider = { codec }, qualityProvider = { policy }) { id, _ -> "text$id" }
+        var models = listOf("quality-1", "fast-1")
+        var free = 100L shl 30
+        val pages = HdStore(File(tmp, "hd"), { models }, { 1L shl 30 })
+        val record = AppliedStore(File(tmp, "state"))
+        val engine = ApplyEngine(library, BackupStore(File(tmp, "backups")), record, OperationLog(File(tmp, "log")),
+            codecProvider = { TextureCodec(hd = pages) }, qualityProvider = { policy }, texts = { id, _ -> "text$id" },
+            hdModel = { pages.model() }, freeSpace = { free })
         fun session() = GameSession(GameServer.OFFICIAL, null, LocalFs(), GameIndex.parse(File(paths.hotUpdateList).readText()), paths)
-        suspend fun sync(): Int {
-            val report = engine.sync(session(), library.chosen())
-            assertTrue(report.errors.toString(), report.ok)
-            val record = engine.appliedState(GameServer.OFFICIAL).bundles.getValue(path)
-            assertEquals(listOf("m:${file.sha1}"), record.layers)
-            return record.enhancedPages
-        }
-        val all = sync()
-        assertTrue(all >= 2)
-        val raw = engine.beforeEnhancement(session(), session().index.resolve(path)!!)!!
+        fun saved() = record.load(GameServer.OFFICIAL).bundles.getValue(path)
         val game = File(paths.bundle(path))
-        val rendered = TextureReview(BundleContents.read(BundleFile.read(raw)), BundleContents.read(BundleFile.read(game.readBytes())), part)
-        assertTrue(rendered.options.isNotEmpty())
-        val installed = rendered.load(0, codec)!!
-        assertEquals(pair.after.w, installed.after.w)
-        assertArrayEquals(pair.after.data, installed.after.data)
+        val model = Lanczos()
+        suspend fun compute() = engine.hdJobs(session(), library.chosen(), path, pages.survey())!!.onEach { job ->
+            // As it reaches the other process and comes back.
+            val passed = File(tmp, "job").also { HdJobFile.write(it, job) }.let(HdJobFile::read)
+            assertEquals(job.digest, passed.digest)
+            pages.put(pages.key(job), HdCompute.page(passed, model)!!)
+        }
+        suspend fun place() = engine.sync(session(), library.chosen(), force = setOf(path), quality = mapOf(path to true)).also { assertTrue(it.errors.toString(), it.ok) }
+
+        val first = engine.sync(session(), library.chosen())
+        assertEquals(listOf(path), first.written)
+        assertEquals(setOf(path), first.hdWaiting)
+        assertEquals(0, saved().enhancedPages)
+        val plain = game.readBytes()
+        // Waiting for pages is no reason to call the Mod broken.
+        assertFalse(engine.check(session(), library.chosen()).needsRepair)
+        assertEquals(1, engine.sync(session(), library.chosen()).unchanged)
+
+        val jobs = compute()
+        assertEquals(saved().hdWaiting, jobs.size)
+        assertTrue(engine.hdGain(session(), path, 0))
+        assertTrue(engine.hdJobs(session(), library.chosen(), path, pages.survey())!!.isEmpty())
+        assertTrue(place().hdWaiting.isEmpty())
+        assertEquals(jobs.size, saved().enhancedPages)
+        assertTrue(engine.hdOutdated(session()).isEmpty())
+        val enlarged = game.readBytes()
+        assertArrayEquals(plain, engine.beforeEnhancement(session(), session().index.resolve(path)!!))
+        val review = TextureReview(BundleContents.read(BundleFile.read(plain)), BundleContents.read(BundleFile.read(enlarged)), part)
+        val pair = review.enlarged(0, null)!!
+        assertTrue(pair.enlarged)
+        assertEquals(pair.details!!.first.color.width * 2, pair.details!!.second.color.width)
+        // A preview finds the very same page.
+        val preview = TextureReview(BundleContents.read(BundleFile.read(plain)), null, part)
+        assertTrue(preview.enlarged(0, pages)!!.enlarged)
+        assertEquals(preview.enlargement(0)!!.digest, preview.enlarged(0, null)!!.waiting!!.digest)
+
+        // A part of its own keeps its pages out and in without computing anything.
+        val count = model.pages
         val one = QualityScope(logical = path, part = part)
         policy = policy.with(one, false)
-        val remaining = sync()
-        assertTrue(remaining in 1 until all)
-        val restricted = game.readBytes()
-        val restrictedBundle = BundleFile.read(restricted)
-        val selected = Textures.extract(SerializedFile.read(restrictedBundle.serializedNodes.single().data), obj.pathId, restrictedBundle.resourceMap())!!
-        assertEquals(payload[offset], selected.data[8])
+        engine.sync(session(), library.chosen())
+        assertTrue(saved().enhancedPages in 1 until jobs.size)
         policy = policy.with(QualityScope(), false)
-        assertEquals(0, sync())
-        assertArrayEquals(raw, game.readBytes())
-        policy = policy.with(QualityScope(), true)
-        assertEquals(remaining, sync())
-        assertArrayEquals(restricted, game.readBytes())
-        val operator = QualityScope(setOf("char_1012_skadi2"))
-        policy = policy.with(operator, false)
-        assertEquals(0, sync())
-        policy = policy.with(operator, true)
-        assertEquals(remaining, sync())
+        engine.sync(session(), library.chosen())
+        assertArrayEquals(plain, game.readBytes())
+        policy = ArtworkQuality()
+        engine.sync(session(), library.chosen())
+        assertArrayEquals(enlarged, game.readBytes())
+        assertEquals(count, model.pages)
+
+        // Another model makes its own pages. The old ones stay in the game until then.
+        models = listOf("fast-1", "quality-1")
+        assertEquals(listOf(path), engine.hdOutdated(session()))
+        assertFalse(engine.check(session(), library.chosen()).needsRepair)
+        assertEquals(jobs.size, compute().size)
+        place()
+        assertTrue(engine.hdOutdated(session()).isEmpty())
+        // What an older version of the app enlarged is found and made again.
+        record.save(GameServer.OFFICIAL, record.load(GameServer.OFFICIAL).let { it.copy(bundles = mapOf(path to saved().copy(enhancementVersion = 2, hdModel = null))) })
+        assertEquals(listOf(path), engine.hdOutdated(session()))
+        assertFalse(engine.check(session(), library.chosen()).needsRepair)
+        place()
+
+        // On a full phone the Mod still goes in, without the pages.
+        free = 300L shl 20
+        val low = engine.sync(session(), library.chosen(), force = setOf(path))
+        assertEquals(listOf(path), low.written)
+        assertTrue(low.ok && low.skipped.size == 1)
+        assertArrayEquals(plain, game.readBytes())
+        assertEquals(jobs.size, saved().hdWaiting)
+        free = 1L shl 20
+        assertEquals(setOf(path), engine.sync(session(), library.chosen(), force = setOf(path)).rejected)
+        free = 100L shl 30
         engine.restoreAll(session())
         assertArrayEquals(bytes, game.readBytes())
+    }
+
+    @Test
+    fun theStoreKeepsWhatWasUsedLast() {
+        val root = File(tmp, "hd")
+        var limit = 1L shl 20
+        val store = HdStore(root, { listOf("m") }, { limit })
+        fun page(size: Int) = PackedPage(8, 8, 49, ByteArray(size), 0, null)
+        for (i in 0..3) {
+            store.put("a$i".padEnd(64, '0'), page(1000))
+            root.walk().filter { it.name.startsWith("a$i") && it.isFile }.forEach { it.setLastModified(1_000_000L * (i + 1)) }
+        }
+        val each = store.size() / 4
+        limit = each * 2
+        assertEquals(each * 2, store.trim())
+        assertEquals(listOf("a2", "a3"), root.walk().filter { it.isFile }.map { it.name.take(2) }.sorted().toList())
+        // Pages made in this run are not thrown away before they are used.
+        limit = 0
+        assertEquals(each, store.trim(since = 4_000_000L))
+        store.clear()
+        assertEquals(0, store.size())
     }
 
     @Test
@@ -619,20 +748,21 @@ class EngineFlowTest {
         assertEquals(pristine, engine.appliedState(GameServer.OFFICIAL).bundles.getValue(logical).originalMd5)
     }
 
+    /** On a skinpack of the phone, `-Pamr.android`: parts are only ever laid over its own files. */
     @Test
     fun mixesPartsCutFromTwoModsRebuildsOnAChangeAndRejectsBadParts() = runBlocking {
-        val logical = "skinpack/char_377_gdglow.ab"
-        val sample = File(bundles, logical)
-        assumeTrue(bundles != null && sample.isFile)
-        val original = sample.readBytes()
-        val groups = BundleParts.inspect(original)!!.objects
-        val parts = listOf("art", "battle", "base").map { "${it}:char_377_gdglow_summer#12" }
+        val sample = System.getProperty("amr.android")?.let(::File)
+        assumeTrue("set -Pamr.android to run", sample?.isFile == true)
+        val original = sample!!.readBytes()
+        val inspected = BundleParts.inspect(original)!!
+        val logical = inspected.name
+        val groups = inspected.objects
         val source = BundleFile.read(original)
         val sf = SerializedFile.read(source.serializedNodes.single().data)
-        val textures = parts.map { part ->
-            val obj = sf.objects.first { it.classId == ClassId.TEXTURE_2D && it.pathId in groups.getValue(part) }
-            obj.pathId
-        }
+        fun texture(part: String) = groups[part]?.let { ids -> sf.objects.firstOrNull { it.classId == ClassId.TEXTURE_2D && it.pathId in ids }?.pathId }
+        val parts = groups.keys.map { it.substringAfter(':') }.distinct().map { outfit -> listOf("art", "battle", "base").map { "$it:$outfit" } }
+            .first { keys -> keys.all { texture(it) != null } }
+        val textures = parts.map { texture(it)!! }
         // Both test mods change all three textures. Cut apart, a version writes the one of its part.
         val paths = GamePaths(GameServer.OFFICIAL, File(tmp, "mix").absolutePath)
         writeGame(paths, logical, original, "one")
@@ -654,7 +784,7 @@ class EngineFlowTest {
             }
             node.data = edited.write()
             val bytes = bundle.write()
-            val f = ModFile("char_377_gdglow.ab", logical, size = bytes.size.toLong(), sha1 = Hashes.sha1(bytes), md5 = Hashes.md5(bytes), delta = textures)
+            val f = ModFile(logical.substringAfterLast('/'), logical, size = bytes.size.toLong(), sha1 = Hashes.sha1(bytes), md5 = Hashes.md5(bytes), delta = textures)
             val pieces = Pieces.plan(f, trim = false) { BundleParts.inspect(bytes) }
             assertEquals(parts.toSet(), pieces.map { it.parts.single() }.toSet())
             Pieces.cut(ModInfo(id, id, file = f), bytes, pieces) { info, slice -> runBlocking { versions[id to info.parts.single()] = library.add(info, slice).id } }

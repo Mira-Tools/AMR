@@ -11,6 +11,11 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import org.qaqrevival.amr.hd.HdEstimate
+import org.qaqrevival.amr.hd.HdFigures
+import org.qaqrevival.amr.hd.HdMode
+import org.qaqrevival.amr.hd.HdScope
+import org.qaqrevival.amr.hd.HdStatus
 import org.qaqrevival.amr.catalog.Operator
 import org.qaqrevival.amr.catalog.Skin
 import org.qaqrevival.amr.core.AppLanguage
@@ -281,8 +286,25 @@ class FakeController(private val scope: CoroutineScope, scenario: Scenario, data
     override fun setTextureQuality(scope: org.qaqrevival.amr.core.QualityScope, enabled: Boolean) {
         settings.value = settings.value.copy(quality = settings.value.quality.with(scope, enabled))
     }
-    override fun applyAllArtwork() = Unit
-    override fun stopArtwork() = Unit
+    override val hd = MutableStateFlow(HdStatus())
+    override fun setHdMode(mode: HdMode) { settings.value = settings.value.copy(hdMode = mode) }
+    override fun setHdCacheLimit(gigabytes: Int) { settings.value = settings.value.copy(hdCacheGb = gigabytes) }
+    override suspend fun hdCacheSize(): Long = 734_003_200
+    override suspend fun clearHdCache() = Unit
+    override suspend fun hdEstimate(scope: HdScope): Result<HdEstimate> {
+        val files = listOf(12, 38, 164, 1020)[scope.ordinal]
+        return Result.success(HdFigures.estimate(files, files * 7L * 1024 * 1024, 900_000.0, 46L * 1024 * 1024 * 1024))
+    }
+    override fun startHd(scope: HdScope, charging: Boolean) { hd.value = sampleHd }
+    override fun stopHd() { hd.value = HdStatus() }
+    override suspend fun enlarge(job: org.qaqrevival.amr.unity.hd.HdJob, progress: (Float) -> Unit): Result<Unit> {
+        for (step in 0..20) {
+            progress(step / 20f)
+            delay(80)
+        }
+        return Result.failure(IllegalStateException())
+    }
+    val sampleHd = HdStatus(running = true, logical = "skinpack/char_100_sample.ab", page = 2, pages = 7, part = .4f, done = 3, total = 12, secondsLeft = 1500)
 
     override fun restoreAll() = operate("还原全部游戏文件", 4, "还原 ${applied.value.bundles.size} 个文件") {
         mods.update { list -> list.map { it.copy(inUse = false) } }

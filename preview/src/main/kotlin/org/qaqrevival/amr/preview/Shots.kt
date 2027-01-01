@@ -371,6 +371,14 @@ object Shots {
             settle()
             pagerSample.checkHeight("tab-end")
         },
+        Shot("hd", routes = listOf(Route.Hd)),
+        Shot("hd-running", routes = listOf(Route.Hd), prepare = { it.hd.value = it.sampleHd }),
+        Shot("hd-hold", routes = listOf(Route.Hd), prepare = { it.hd.value = it.sampleHd.copy(running = false, hold = org.qaqrevival.amr.hd.HdHold.CHARGING, secondsLeft = null, pages = 0) }),
+        Shot("hd-scope", routes = listOf(Route.Hd)) {
+            tap(200, 280)
+            settle(900)
+            snap("hd-scope-open")
+        },
         Shot("home"),
         Shot("home-scrolled") { scroll(420) },
         Shot("home-fresh", Scenario.FRESH),

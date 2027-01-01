@@ -3,17 +3,25 @@ package org.qaqrevival.amr.unity.merge
 import org.qaqrevival.amr.unity.ark.LogicalPath
 import org.qaqrevival.amr.unity.assets.*
 import org.qaqrevival.amr.unity.bundle.StreamRange
+import org.qaqrevival.amr.unity.hd.HdJob
+import org.qaqrevival.amr.unity.hd.HdPages
+import org.qaqrevival.amr.unity.hd.SpriteFit
 import org.qaqrevival.amr.unity.io.FormatReason
 import org.qaqrevival.amr.unity.io.UnityFormatException
 import org.qaqrevival.amr.unity.serialized.*
 import org.qaqrevival.amr.unity.spine.SpineAtlas
 
-/** The Android host supplies ETC/ASTC decoding through GLES. Tests need no device. */
+/** What reading and writing textures needs besides the native library. [hd] holds the enlarged pages that
+ * are ready; without it nothing is enlarged. Tests replace [decode] to need no library at all. */
 class TextureCodec(
     val stock: StockTextures? = null,
     val stockPng: ((String, String, LooseArtwork.Pixels) -> Boolean)? = null,
+    val hd: HdPages? = null,
     val decode: (TextureData) -> IntArray? = Textures::decodeSoftware,
 ) {
+    /** The same with other enlarged pages. */
+    fun with(hd: HdPages) = TextureCodec(stock, stockPng, hd, decode)
+
     internal fun pixels(texture: TextureData): IntArray? {
         if (texture.width !in 1..8192 || texture.height !in 1..8192 ||
             texture.width.toLong() * texture.height > TextureQuality.MAX_PIXELS) return null
@@ -21,50 +29,86 @@ class TextureCodec(
     }
 }
 
-internal fun Int.isDesktopBlock() = this == 10 || this == 12 || this in 24..29
+internal fun Int.isDesktopBlock() = TextureFormat.isDesktop(this)
+
+/** The textures a page is made of, still as they were stored. */
+internal class PageSource(val color: TextureData, val mask: TextureData?, val premultiplied: Boolean) {
+    /** Whether the page can be read at all, told from its descriptors. */
+    fun readable(codec: TextureCodec): Boolean {
+        if (color.width.toLong() * color.height > TextureQuality.MAX_PIXELS) return false
+        if (mask != null && mask.width.toLong() * color.height != mask.height.toLong() * color.width) return false
+        if (!Raster.available) return pixels(codec) != null
+        return color.mipSize != null && (mask == null || mask.mipSize != null)
+    }
+
+    fun pixels(codec: TextureCodec): Surface? {
+        val rgb = codec.pixels(color) ?: return null
+        if (mask != null) {
+            if (mask.width.toLong() * color.height != mask.height.toLong() * color.width) return null
+            val alpha = codec.pixels(mask) ?: return null
+            Textures.applyAlphaInPlace(rgb, alpha, color.width, color.height, mask.width, mask.height)
+        }
+        return Surface(color.width, color.height, rgb, premultiplied && TextureQuality.looksPremultiplied(rgb))
+    }
+
+    fun raster(): Raster? = Raster.read(color, mask)
+
+    /** The page with its longer side at most [limit]. */
+    fun reduced(limit: Int): Surface? {
+        val side = maxOf(color.width, color.height)
+        val read = Raster.read(color, mask, maxOf(1, side / limit)) ?: return null
+        val small = read.use { if (maxOf(it.width, it.height) <= limit) it.pixels() to (it.width to it.height) else {
+            val w = maxOf(1, (it.width.toLong() * limit / maxOf(it.width, it.height)).toInt())
+            val h = maxOf(1, (it.height.toLong() * limit / maxOf(it.width, it.height)).toInt())
+            it.resize(w, h).use { r -> r.pixels() to (w to h) }
+        } }
+        val (pixels, size) = small
+        return Surface(size.first, size.second, pixels, premultiplied && TextureQuality.looksPremultiplied(pixels))
+    }
+
+    /** Equal decoded pixels in the same alpha convention, whatever formats they were stored in. */
+    fun shows(other: PageSource, codec: TextureCodec): Boolean {
+        if (color.width != other.color.width || color.height != other.color.height) return false
+        if (Raster.available) raster()?.use { a ->
+            other.raster()?.use { b ->
+                return a.sameAs(b) && (premultiplied == other.premultiplied || !a.looksPremultiplied())
+            }
+        }
+        val a = pixels(codec) ?: return false
+        val b = other.pixels(codec) ?: return false
+        return a.pma == b.pma && TextureQuality.equivalent(a.data, a.w, a.h, b.data, b.w, b.h)
+    }
+}
 
 /** A transferable page, including its explicit red-channel coverage texture if any. */
 internal class Page(
     val pair: TexturePair, val spine: SpineEntry?, val fixed: Boolean, val primary: Boolean,
-    internal val atlas: Lazy<SpineAtlas?>? = null, private val pageIndex: Int = 0,
+    internal val atlas: Lazy<SpineAtlas?>? = null, private val index: Int = 0,
 ) {
     val id = pair.color.pathId
     val mask = pair.alpha?.pathId
     val ids = setOfNotNull(id, mask)
 
-    fun qualityFactor(tex: TextureData, shared: Set<Long>): Int {
-        if (!primary || mask in shared || tex.format in listOf(1, 9, 26, 27, 63) || tex.format in 66..71) return 0
-        return TextureQuality.scale(tex.width, tex.height, 2048, fixed)
-    }
+    /** May get another resolution: artwork whose users go by shares of the page, not by its pixels. A
+     * skeleton does when its atlas states the size its regions were measured at. */
+    val scalable: Boolean
+        get() = primary && !fixed && (spine == null || atlas?.value?.pages?.let { pages ->
+            pages.isNotEmpty() && pages.all { it.width > 0 && it.height > 0 }
+        } == true)
 
-    /** The exact same pixel path is used for preview and for writing the game file. */
-    fun enhance(input: Surface, factor: Int, original: BundleContents? = null, codec: TextureCodec? = null): Surface {
-        if (spine == null) return input.enhance(factor)
-        val out = AtlasReconstruction.enhance(input.data, input.w, input.h, factor, input.pma, atlas?.value, pageIndex)
-        val result = Surface(input.w * factor, input.h * factor, out, input.pma)
-        val layout = atlas?.value
-        if (original != null && codec != null && layout != null && factor == 2) {
-            AtlasReference.restore(input, result, layout, spine, original, codec)
-        }
-        return result
-    }
+    fun enlargement(source: PageSource): HdJob? =
+        if (!scalable) null else HdJob.of(source.color, source.mask, source.premultiplied, mask != null, atlas?.value, index)
 
-    fun pixels(read: (Long) -> TextureData?, codec: TextureCodec): Surface? {
+    fun source(read: (Long) -> TextureData?): PageSource? {
         val color = read(id) ?: return null
-        val rgb = codec.pixels(color) ?: return null
-        if (mask != null) {
-            val a = read(mask) ?: return null
-            if (a.width.toLong() * color.height != a.height.toLong() * color.width) return null
-            val alpha = codec.pixels(a) ?: return null
-            Textures.applyAlphaInPlace(rgb, alpha, color.width, color.height, a.width, a.height)
-        }
-        return Surface(color.width, color.height, rgb, pair.premultiplied && TextureQuality.looksPremultiplied(rgb))
+        val coverage = if (mask == null) null else read(mask) ?: return null
+        return PageSource(color, coverage, pair.premultiplied)
     }
+
+    fun pixels(read: (Long) -> TextureData?, codec: TextureCodec): Surface? = source(read)?.pixels(codec)
 }
 
 class Surface(val w: Int, val h: Int, val data: IntArray, val pma: Boolean) {
-    fun enhance(factor: Int) = Surface(w * factor, h * factor, TextureQuality.enhance(data, w, h, factor, pma), pma)
-
     /** Unity mip 0 is bottom-up. A linked mask owns coverage, so leave the colour opaque. */
     fun encode(mask: Boolean, split: Boolean): ByteArray {
         val bytes = ByteArray(data.size * if (mask) 1 else 4)
@@ -80,6 +124,13 @@ class Surface(val w: Int, val h: Int, val data: IntArray, val pma: Boolean) {
         }
         return bytes
     }
+
+    /** Compressed for the phone. The uncompressed form is only for tests without the native library. */
+    internal fun pack(split: Boolean): PackedPage {
+        Raster.of(data, w)?.use { return it.encode(split) }
+        return PackedPage(w, h, TextureFormat.RGBA32, encode(false, split), if (split) TextureFormat.R8 else 0,
+            if (split) encode(true, true) else null)
+    }
 }
 
 internal class Pages(
@@ -93,12 +144,14 @@ internal class Pages(
     val named = names.keys.groupBy { names.getValue(it) }
     val shared: Set<Long>
 
+
     init {
+        // Pages read by the pixel, which have to keep their size: sprite atlases, sliced and packed sprites.
+        val packed = file.objects.any { it.classId == ClassId.SPRITE_ATLAS }
         val fixed = mutableSetOf<Long>()
-        val atlas = file.objects.any { it.classId == ClassId.SPRITE_ATLAS }
         for (obj in file.objects) if (obj.classId == ClassId.SPRITE) {
-            val rd = ParsedObject(file, obj).value.map("m_RD")
-            rd?.map("texture")?.long("m_PathID")?.let(fixed::add)
+            val sprite = ParsedObject(file, obj).value
+            if (SpriteFit.rigid(sprite)) SpriteFit.page(sprite)?.let(fixed::add)
         }
         val pages = mutableListOf<Page>()
         for (spine in contents.spines) {
@@ -107,11 +160,11 @@ internal class Pages(
                 if (text == null) null else runCatching { SpineAtlas.parse(text) }.getOrNull()
             }
             for ((index, pair) in spine.pages.withIndex()) {
-                if (pair != null) pages += Page(pair, spine, atlas || pair.color.pathId in fixed, true, bounds, index)
+                if (pair != null) pages += Page(pair, spine, packed || pair.color.pathId in fixed, true, bounds, index)
             }
         }
         fun add(image: ImageEntry) {
-            pages += Page(image.texture, null, atlas || image.texture.color.pathId in fixed, image.primary)
+            pages += Page(image.texture, null, packed || image.texture.color.pathId in fixed, image.primary)
         }
         contents.images.forEach(::add)
         for (set in contents.faces) {
@@ -167,7 +220,7 @@ internal class TextureTransfer(
 
     fun transfer(
         wanted: Set<Long>?, parts: Set<String>?,
-        write: ((Page, Surface) -> Unit)?,
+        write: ((Page, PageSource) -> Unit)?,
     ): Set<Long> {
         if (src.name.isBlank() || src.name != dst.name || src.names.isEmpty()) {
             throw UnityFormatException("PC texture bundle has no matching Android asset bundle", reason = FormatReason.INCOMPATIBLE)
@@ -187,20 +240,18 @@ internal class TextureTransfer(
             if (keys != null && keys.isEmpty()) continue
             val target = match(page) ?: continue
             if (page.mask in src.shared || target.mask in dst.shared) continue
-            val surface = page.pixels(src::read, codec) ?: continue
+            val source = page.source(src::read)?.takeIf { it.readable(codec) } ?: continue
+            val w = source.color.width
+            val h = source.color.height
             val baseTexture = dst.read(target.id) ?: continue
-            if (baseTexture.width.toLong() * surface.h != baseTexture.height.toLong() * surface.w) continue
-            if (wanted == null && surface.w == baseTexture.width && surface.h == baseTexture.height && page.ids.none { id ->
+            if (baseTexture.width.toLong() * h != baseTexture.height.toLong() * w) continue
+            if (wanted == null && w == baseTexture.width && h == baseTexture.height && page.ids.none { id ->
                     id in pending && known != null && src.read(id)?.let { known.covers(src.name, it) } == true
-                }) {
-                val original = target.pixels(dst::read, codec)
-                if (original != null && original.pma == surface.pma &&
-                    TextureQuality.equivalent(surface.data, surface.w, surface.h, original.data, original.w, original.h)) {
-                    pending.removeAll(page.ids)
-                    continue
-                }
+                } && target.source(dst::read)?.let { source.shows(it, codec) } == true) {
+                pending.removeAll(page.ids)
+                continue
             }
-            if ((target.fixed && (baseTexture.width != surface.w || baseTexture.height != surface.h)) ||
+            if ((target.fixed && (baseTexture.width != w || baseTexture.height != h)) ||
                 !compatible(page, target) || target.ids.any { it in claimed }) continue
             if (keys != null) {
                 if (keys.any { key -> targetParts[key]?.containsAll(target.ids) != true } ||
@@ -213,7 +264,7 @@ internal class TextureTransfer(
             claimed += target.ids
             pending.removeAll(page.ids)
             changed += page.ids
-            write?.invoke(target, surface)
+            write?.invoke(target, source)
         }
         // An update can move an effect texture into a bundle operators share. The pages of a part's
         // models and its pictures have to be there; of the rest the game's own are used.

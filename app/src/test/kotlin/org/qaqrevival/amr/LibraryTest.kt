@@ -239,7 +239,7 @@ class LibraryTest {
         val hd = TextureReview(review.source, null, "art:char_4133_logos_ambiencesynesthesia#6", previewPage = { _, _ -> null })
         val fallback = checkNotNull(hd.load(hd.options.indices.first { hd.sourceSizes(it).first.first == 2380 }, TextureCodec { null }))
         assertTrue(fallback.sampled && fallback.before === fallback.after)
-        assertEquals(0, fallback.factor)
+        assertFalse(fallback.enlarged)
     }
 
     @Test fun largeInlineTexturesAreReleasedOnCutAndArtIsNotDuplicated() {

@@ -784,9 +784,6 @@
     <string name="warning_pc_textures">%1$s is a Windows bundle. Only compatible textures are transferred. Android keeps its own materials, skeletons and atlases.</string>
     <string name="quality_on">Enhance in-game textures</string>
     <string name="quality_off">Remove in-game enhancement</string>
-    <string name="quality_count">%1$s · %2$d enhanced pages</string>
-    <string name="quality_explain">Rebuild %1$s using the original and enabled mods. Smooth edges and sharpen compatible pages, enlarging small textures up to 2× when safe. This uses extra storage and memory. You can undo it here.</string>
-    <string name="quality_restore">Rebuild %1$s without enhancement. Mods in use stay in place.</string>
     <string name="quality_unavailable">No compatible low-resolution textures could be enhanced in this bundle.</string>
     <string name="compare_textures">Compare textures</string>
     <string name="compare_choose">Choose a reference for %1$s</string>
@@ -819,13 +816,8 @@
     <string name="quality_operator_hint">All forms and outfits. Individually disabled parts stay off.</string>
     <string name="quality_group">Artwork quality</string>
     <string name="quality_master">HD for all mods</string>
-    <string name="quality_master_hint">Enhance previews and in-game textures for all mods by default. Turning HD off and on preserves operator and part exclusions.</string>
-    <string name="quality_all">Sync all game artwork</string>
-    <string name="quality_all_summary">Apply HD preferences to downloaded originals and active mods</string>
-    <string name="quality_all_confirm">This backs up and rebuilds downloaded artwork one bundle at a time. It can take a long time and use substantial storage. Stop at any time to keep completed bundles.</string>
-    <string name="quality_storage">Low storage. Remaining bundles were left alone.</string>
-    <string name="quality_stopped">Stopped. Completed bundles were kept.</string>
-    <string name="quality_stop">Stop</string>
+    <string name="quality_master_hint">Draws the artwork of mods in use at up to twice its size, in the background. Turning it off and on keeps operator and part exclusions.</string>
+    <string name="quality_all">Enlarge more artwork</string>
     <string name="compare_reference">Reference</string>
     <string name="compare_before">Before</string>
     <string name="compare_written">In game</string>

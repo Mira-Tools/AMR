@@ -87,7 +87,8 @@ class TextureDifferenceTest {
 
     @Test fun samePartIncludesOnlyItsPagesAndChecksEachDirection() {
         val file = System.getProperty("amr.android")?.let(::File)
-        assumeTrue(file != null)
+        // Stands in flat pixels for the formats only the native library reads.
+        assumeTrue(file != null && !NativeKernels.available)
         val bundle = BundleFile.read(file!!.readBytes())
         val sf = SerializedFile.read(bundle.serializedNodes.single().data)
         val pages = Pages(sf, bundle.resourceMap())

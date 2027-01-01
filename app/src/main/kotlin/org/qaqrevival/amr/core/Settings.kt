@@ -16,6 +16,8 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import org.qaqrevival.amr.hd.HD_CACHE_LIMITS
+import org.qaqrevival.amr.hd.HdMode
 import org.qaqrevival.amr.privileged.AccessMode
 import java.io.IOException
 
@@ -65,6 +67,8 @@ class SettingsRepository(private val context: Context, scope: CoroutineScope, pr
         val hd = booleanPreferencesKey("texture_hd")
         val hdOperators = stringSetPreferencesKey("texture_hd_excluded_operators")
         val hdParts = stringSetPreferencesKey("texture_hd_excluded_parts")
+        val hdMode = stringPreferencesKey("hd_mode")
+        val hdCache = intPreferencesKey("hd_cache_gb")
         val favorites = stringSetPreferencesKey("favorite_characters")
         val hidden = stringSetPreferencesKey("hidden_characters")
         val scan = stringSetPreferencesKey("scan_folders")
@@ -90,6 +94,8 @@ class SettingsRepository(private val context: Context, scope: CoroutineScope, pr
     val settings: StateFlow<AppSettings> = context.dataStore.data.map { p ->
         AppSettings(
             quality = quality(p),
+            hdMode = HdMode.entries.find { it.name == p[Keys.hdMode] } ?: HdMode.FAST,
+            hdCacheGb = p[Keys.hdCache]?.takeIf { it in HD_CACHE_LIMITS } ?: 2,
             logDays = retention(p),
             accessMode = p[Keys.access]?.let { runCatching { AccessMode.valueOf(it) }.getOrNull() },
             server = p[Keys.server],
@@ -154,6 +160,8 @@ class SettingsRepository(private val context: Context, scope: CoroutineScope, pr
     suspend fun setCheckInterval(hours: Int) = change { it[Keys.interval] = hours }
     suspend fun setStopGame(value: Boolean) = change { it[Keys.stopGame] = value }
     suspend fun setTheme(mode: ThemeMode) = change { it[Keys.theme] = mode.name }
+    suspend fun setHdMode(mode: HdMode) = change { it[Keys.hdMode] = mode.name }
+    suspend fun setHdCache(gigabytes: Int) = change { it[Keys.hdCache] = gigabytes }
     suspend fun setGlass(value: Boolean) = change { it[Keys.glass] = value }
     suspend fun setOnlineImages(value: Boolean) = change { it[Keys.online] = value }
     suspend fun setRepeatAnimations(value: Boolean) = change { it[Keys.repeatAnimations] = value }

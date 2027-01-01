@@ -16,6 +16,8 @@ import org.qaqrevival.amr.catalog.Operator
 import org.qaqrevival.amr.catalog.ResourceCatalog
 import org.qaqrevival.amr.core.AppJson
 import org.qaqrevival.amr.core.OperationLog
+import org.qaqrevival.amr.core.readDurably
+import org.qaqrevival.amr.core.writeDurably
 import org.qaqrevival.amr.core.writeTextAtomically
 import org.qaqrevival.amr.game.GameIndex
 import org.qaqrevival.amr.unity.assets.BundleContents
@@ -124,7 +126,7 @@ class ModLibrary private constructor(folder: Lazy<File>, private val choicesFile
             val readers = Dispatchers.IO.limitedParallelism(8)
             val infos = found.chunked(64).map { part -> async(readers) { part.mapNotNull { dir -> read(dir)?.let { it to dir } } } }.awaitAll().flatten()
             for ((info, dir) in infos) folders[info.id] = dir
-            val saved = runCatching { AppJson.decodeFromString(Choices.serializer(), choicesFile.readText()) }.getOrDefault(Choices())
+            val saved = choicesFile.readDurably { AppJson.decodeFromString(Choices.serializer(), it.readBytes().decodeToString()) } ?: Choices()
             val listed = infos.distinctBy { it.first.id }.map { associations.attach(it.first) }
             kept = saved.kept
             // The map is read by its versions: one whose game file was renamed since still holds its parts.
@@ -393,7 +395,7 @@ class ModLibrary private constructor(folder: Lazy<File>, private val choicesFile
             // Older saves use a single key per slot. Readers restore the distinct values.
             chosen[if (key in chosen) "$key|${mod.id}" else key] = mod.id
         }
-        choicesFile.writeTextAtomically(AppJson.encodeToString(Choices.serializer(), Choices(chosen, marked)))
+        choicesFile.writeDurably { it.write(AppJson.encodeToString(Choices.serializer(), Choices(chosen, marked)).toByteArray()) }
     }
 
     companion object {

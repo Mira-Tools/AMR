@@ -24,7 +24,12 @@ data class AppliedBundle(
     val warnings: List<String> = emptyList(),
     /** A per-bundle choice, independent of the versions laid over the file. */
     val enhancedPages: Int = 0,
+    /** 3 since pages are enlarged by a model. What older versions wrote is rebuilt once the new pages are ready. */
     val enhancementVersion: Int = 0,
+    /** The model the pages were made with. */
+    val hdModel: String? = null,
+    /** Pages that were not ready when the file was written. The file is complete without them. */
+    val hdWaiting: Int = 0,
     val excludedParts: Set<String> = emptySet(),
     val revision: String? = null,
     /** Older dynamic artwork could still carry the Mod editor's version. */

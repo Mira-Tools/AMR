@@ -1,5 +1,9 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.security.MessageDigest
 import java.util.Properties
+import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 
 plugins {
@@ -30,6 +34,23 @@ fun secret(name: String): String? = System.getenv(name) ?: localProperties.getPr
 
 val androidNdkVersion = providers.gradleProperty("amrNdkVersion").getOrElse("30.0.15729638")
 
+// The engine that enlarges artwork, with its models, is built from the tools repository:
+// the submodule, or another checkout with -Pamr.tools=<folder>.
+val toolsRoot: File = providers.gradleProperty("amr.tools").orNull?.let(::File) ?: rootProject.file("vendor/arknights-tools")
+val engineSource: File = toolsRoot.resolve("native/upscale")
+val hasEngine: Boolean = engineSource.resolve("CMakeLists.txt").isFile && toolsRoot.resolve("vendor/ncnn/CMakeLists.txt").isFile
+val engineModels: List<File> = if (!hasEngine) emptyList()
+    else engineSource.resolve("models").listFiles().orEmpty().filter { it.extension == "param" || it.extension == "bin" }.sortedBy { it.name }
+
+/** Names the models in the app, so pages made with others are made again. */
+val modelsHash: String = if (engineModels.isEmpty()) "" else MessageDigest.getInstance("SHA-256").let { md ->
+    for (file in engineModels) {
+        md.update(file.name.toByteArray())
+        md.update(file.readBytes())
+    }
+    md.digest().take(6).joinToString("") { "%02x".format(it) }
+}
+
 val updatesDir = layout.buildDirectory.dir("generated/updates")
 val stageUpdates = tasks.register<Sync>("stageUpdates") {
     from(rootProject.layout.projectDirectory.dir("docs/updates")) {
@@ -45,6 +66,8 @@ android {
     sourceSets["main"].resources.srcDir(updatesDir.get().asFile)
     ndkVersion = androidNdkVersion
     sourceSets["main"].jniLibs.srcDir(layout.buildDirectory.dir("generated/rustJni").get().asFile)
+    sourceSets["main"].jniLibs.srcDir(layout.buildDirectory.dir("generated/engineJni").get().asFile)
+    sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/engineAssets").get().asFile)
     compileSdk {
         version = release(37) { minorApiLevel = 2 }
     }
@@ -59,6 +82,7 @@ android {
         versionName = "1.2.4"
         buildConfigField("String", "SOURCE_COMMIT", "\"$gitShortHash\"")
         buildConfigField("String", "REPOSITORY", "\"Mira-Tools/AMR\"")
+        buildConfigField("String", "HD_MODELS", "\"$modelsHash\"")
     }
 
     val keystore = secret("AMR_KEYSTORE_PATH")
@@ -150,22 +174,26 @@ val rustTarget = "aarch64-linux-android"
 val rustRoot = rootProject.layout.projectDirectory.dir("native")
 val rustOutput = rootProject.layout.buildDirectory.dir("rust")
 val rustLib = rustOutput.map { it.file("$rustTarget/release/libamr_native.so") }
+val sdkRoot: String by lazy {
+    localProperties.getProperty("sdk.dir") ?: System.getenv("ANDROID_HOME") ?: System.getenv("ANDROID_SDK_ROOT") ?: error("Missing Android SDK")
+}
+val onWindows = System.getProperty("os.name").startsWith("Windows")
 val buildRust by tasks.registering(Exec::class) {
-    val sdk = localProperties.getProperty("sdk.dir") ?: System.getenv("ANDROID_HOME") ?: System.getenv("ANDROID_SDK_ROOT")
-        ?: error("Missing Android SDK")
     val host = System.getProperty("os.name")
-    val toolchain = when {
-        host.startsWith("Windows") -> "windows-x86_64/bin/clang.exe"
-        host.startsWith("Mac") -> "darwin-x86_64/bin/clang"
-        else -> "linux-x86_64/bin/clang"
-    }
-    val clang = File(sdk, "ndk/$androidNdkVersion/toolchains/llvm/prebuilt/$toolchain")
-    inputs.files(rustRoot.file("Cargo.toml"), rustRoot.file("Cargo.lock"), rustRoot.dir("src"))
+    val toolchain = if (onWindows) "windows-x86_64" else if (host.startsWith("Mac")) "darwin-x86_64" else "linux-x86_64"
+    val tools = File(sdkRoot, "ndk/$androidNdkVersion/toolchains/llvm/prebuilt/$toolchain/bin")
+    val exe = if (onWindows) ".exe" else ""
+    val clang = File(tools, "clang$exe")
+    inputs.files(rustRoot.file("Cargo.toml"), rustRoot.file("Cargo.lock"), rustRoot.file("build.rs"), rustRoot.dir("src"), rustRoot.dir("cpp"), rustRoot.dir("astcenc"))
     inputs.property("ndk", androidNdkVersion)
     outputs.file(rustLib)
     workingDir(rustRoot)
     environment("CARGO_TARGET_DIR", rustOutput.get().asFile.absolutePath)
     environment("CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER", clang.absolutePath)
+    // The ASTC codec is C++.
+    environment("CXX_aarch64_linux_android", File(tools, "clang++$exe").absolutePath)
+    environment("AR_aarch64_linux_android", File(tools, "llvm-ar$exe").absolutePath)
+    environment("CXXFLAGS_aarch64_linux_android", "--target=aarch64-linux-android31")
     environment("CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS",
         "-Clink-arg=--target=aarch64-linux-android31 -Clink-arg=-Wl,-z,max-page-size=16384")
     commandLine("cargo", "build", "--release", "--target", rustTarget, "--locked")
@@ -176,15 +204,75 @@ val stageRust by tasks.registering(Sync::class) {
     from(rustLib)
     into(layout.buildDirectory.dir("generated/rustJni/arm64-v8a"))
 }
-tasks.named("preBuild") { dependsOn(stageRust, stageUpdates) }
 
-// Ship precisely the AMR arm64 library in both build types.
+val engineOutput = rootProject.layout.buildDirectory.dir("upscale")
+val engineLib = engineOutput.map { it.file("libArkUpscale.so") }
+val engineSources = files(engineSource, toolsRoot.resolve("vendor/ncnn/src"), toolsRoot.resolve("vendor/ncnn/CMakeLists.txt"))
+// The newest CMake of the SDK brings its own Ninja. Without one the tools on the path are used.
+val cmakeFolder: File? by lazy {
+    File(sdkRoot, "cmake").listFiles().orEmpty().filter { it.resolve("bin").isDirectory }
+        .maxByOrNull { dir -> dir.name.split('.').joinToString("") { it.padStart(4, '0') } }?.resolve("bin")
+}
+fun tool(name: String): String = cmakeFolder?.resolve(if (onWindows) "$name.exe" else name)?.takeIf { it.isFile }?.absolutePath ?: name
+val configureEngine by tasks.registering(Exec::class) {
+    enabled = hasEngine
+    inputs.file(engineSource.resolve("CMakeLists.txt")).optional()
+    inputs.property("ndk", androidNdkVersion)
+    outputs.file(engineOutput.map { it.file("build.ninja") })
+    commandLine(tool("cmake"), "-S", engineSource.absolutePath, "-B", engineOutput.get().asFile.absolutePath, "-G", "Ninja",
+        "-DCMAKE_MAKE_PROGRAM=${tool("ninja")}", "-DCMAKE_BUILD_TYPE=Release",
+        "-DCMAKE_TOOLCHAIN_FILE=${File(sdkRoot, "ndk/$androidNdkVersion/build/cmake/android.toolchain.cmake").absolutePath}",
+        "-DANDROID_ABI=arm64-v8a", "-DANDROID_PLATFORM=android-31", "-DANDROID_STL=c++_static",
+        "-DNCNN_DIR=${toolsRoot.resolve("vendor/ncnn").absolutePath.replace('\\', '/')}")
+}
+val buildEngine by tasks.registering(Exec::class) {
+    enabled = hasEngine
+    dependsOn(configureEngine)
+    inputs.files(engineSources).optional()
+    outputs.file(engineLib)
+    commandLine(tool("cmake"), "--build", engineOutput.get().asFile.absolutePath, "--target", "ArkUpscale")
+}
+val stageEngine by tasks.registering(Sync::class) {
+    dependsOn(buildEngine)
+    if (hasEngine) from(engineLib)
+    into(layout.buildDirectory.dir("generated/engineJni/arm64-v8a"))
+}
+val stageModels by tasks.registering(Sync::class) {
+    from(engineModels) { into("hd") }
+    // The terms of everything that is compiled into the two libraries or stands beside them.
+    from(rootProject.file("native/astcenc/LICENSE.txt")) { into("licenses"); rename { "astcenc.txt" } }
+    if (hasEngine) {
+        from(File(toolsRoot, "native/upscale/models")) { include("*-LICENSE.txt"); into("licenses") }
+        from(File(toolsRoot, "vendor/ncnn/LICENSE.txt")) { into("licenses"); rename { "ncnn.txt" } }
+        from(File(toolsRoot, "vendor/ncnn/glslang/LICENSE.txt")) { into("licenses"); rename { "glslang.txt" } }
+    }
+    into(layout.buildDirectory.dir("generated/engineAssets"))
+}
+tasks.named("preBuild") { dependsOn(stageRust, stageUpdates, stageEngine, stageModels) }
+
+// Ship precisely these arm64 libraries in both build types. A debug build can do without the engine.
+val expectedLibraries = listOfNotNull("lib/arm64-v8a/libArkUpscale.so".takeIf { hasEngine }, "lib/arm64-v8a/libamr_native.so")
+val engineReady = hasEngine
 tasks.matching { it.name == "packageRelease" || it.name == "packageDebug" }.configureEach {
+    // Copies the task can keep, for the configuration cache.
+    val expected = expectedLibraries.sorted()
+    val complete = engineReady || name == "packageDebug"
     doLast {
         outputs.files.asFileTree.matching { include("**/*.apk") }.forEach { apk ->
             ZipFile(apk).use { zip ->
-                val native = zip.entries().asSequence().map { it.name }.filter { it.startsWith("lib/") }.toList()
-                check(native == listOf("lib/arm64-v8a/libamr_native.so")) { "Unexpected native payload in ${apk.name}: $native" }
+                check(complete) { "The engine is missing: check out vendor/arknights-tools with its submodule vendor/ncnn" }
+                val native = zip.entries().asSequence().filter { it.name.startsWith("lib/") }.toList()
+                check(native.map { it.name }.sorted() == expected) { "Unexpected native payload in ${apk.name}: ${native.map { it.name }}" }
+                for (entry in native) {
+                    // Mapped straight from the APK: stored, and with pages that fit a phone with 16 KB of them.
+                    check(entry.method == ZipEntry.STORED) { "${entry.name} is compressed" }
+                    val elf = ByteBuffer.wrap(zip.getInputStream(entry).use { it.readBytes() }).order(ByteOrder.LITTLE_ENDIAN)
+                    val table = elf.getLong(32).toInt()
+                    for (i in 0 until elf.getShort(56)) {
+                        val at = table + i * elf.getShort(54)
+                        if (elf.getInt(at) == 1) check(elf.getLong(at + 48) >= 16384) { "${entry.name} is not aligned to 16 KB pages" }
+                    }
+                }
             }
         }
     }
@@ -196,8 +284,15 @@ tasks.withType<Test>().configureEach {
     providers.gradleProperty("amr.android").orNull?.let { systemProperty("amr.android", it) }
     providers.gradleProperty("amr.cuts").orNull?.let { systemProperty("amr.cuts", it) }
     providers.gradleProperty("amr.large").orNull?.let { systemProperty("amr.large", it) }
+    providers.gradleProperty("amr.originals").orNull?.let { systemProperty("amr.originals", it) }
+    // The library for this computer, built by :unity:hostNative with -Pamr.native.
+    if (providers.gradleProperty("amr.native").isPresent) {
+        dependsOn(":unity:hostNative")
+        val name = if (onWindows) "amr_native.dll" else if (System.getProperty("os.name").startsWith("Mac")) "libamr_native.dylib" else "libamr_native.so"
+        systemProperty("amr.nativeTest", rootProject.layout.buildDirectory.file("rust/release/$name").get().asFile.absolutePath)
+    }
     providers.gradleProperty("amr.samples").orNull?.let { systemProperty("amr.samples", it) }
-    // The host build of `native`: cargo build --release, then -Pamr.nativeTest=<path of the library>.
+    // Or one built by hand: -Pamr.nativeTest=<path of the library>.
     providers.gradleProperty("amr.nativeTest").orNull?.let { systemProperty("amr.nativeTest", it) }
     maxHeapSize = providers.gradleProperty("amr.heap").orNull ?: "2g"
 }

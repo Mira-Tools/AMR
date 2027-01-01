@@ -30,6 +30,18 @@ class GameRepository(
     private val _sessions = MutableStateFlow<GameSession?>(null)
     val sessions = _sessions.asStateFlow()
 
+    /** The lists were read since anything here last touched the game. */
+    @Volatile private var fresh = false
+
+    /** After an operation, an error, or a return to the app the next reader looks at the game's lists again. */
+    fun invalidate() {
+        fresh = false
+    }
+
+    /** The open client for looking at things: previews and lists ask many times over and must not ask the system each time. */
+    suspend fun current(askPermission: Boolean = true): GameSession =
+        _sessions.value?.takeIf { fresh && it.server == selectedServer() } ?: session(askPermission)
+
     private val indexLock = Mutex()
     private var cachedIndex: Pair<Long, GameIndex>? = null
 
@@ -65,7 +77,10 @@ class GameRepository(
         _status.update { it.copy(server = server, versionId = index.versionId, bundleCount = index.size, running = running, error = null) }
         val originals = _sessions.value?.takeIf { it.installed == installed }?.originals?.reconnect(fs)
             ?: OriginalSource(fs, paths, installed.apkPath)
-        GameSession(server, installed, fs, index, paths, originals).also { _sessions.value = it }
+        GameSession(server, installed, fs, index, paths, originals).also {
+            fresh = true
+            _sessions.value = it
+        }
     }
 
     /**

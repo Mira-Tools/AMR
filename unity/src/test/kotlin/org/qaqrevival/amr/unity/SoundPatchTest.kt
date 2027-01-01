@@ -82,11 +82,10 @@ class SoundPatchTest {
     /** On a voice bundle of the game under -Pamr.bundles: one clip as WAV, one as Ogg, the rest untouched, through a merge. */
     @Test fun clipsAreReplacedByNameAndSurviveAMerge() {
         val file = System.getProperty("amr.bundles")?.let { File(it, "audio/sound_beta_2") }
-            ?.walk()?.firstOrNull { it.extension == "ab" && it.length() in 200_000..6_000_000 }
+            ?.walk()?.firstOrNull { it.extension == "ab" && it.length() in 200_000..6_000_000 && SoundPatch.clips(BundleFile.read(it)).size > 2 }
         assumeTrue("set -Pamr.bundles", file != null)
         fun base() = BundleFile.read(file!!)
         val before = SoundPatch.clips(base())
-        assumeTrue(before.size > 2)
         val names = before.keys.toList()
         val decoder = AudioDecoder { File("../app/src/main/assets").listFiles()!!.first { it.name.startsWith("vorbis") }.inputStream() }
         val ogg = decoder.decode(before.getValue(names[1]))!!

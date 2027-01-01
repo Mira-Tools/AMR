@@ -30,6 +30,7 @@ sealed interface Route : NavKey {
     @Serializable data class Subject(val key: String) : Route
     /** @param target a [org.qaqrevival.amr.viewer.ViewerTarget]. */
     @Serializable data class Viewer(val target: String) : Route
+    @Serializable data object Hd : Route
     @Serializable data object Applied : Route
     @Serializable data object Imports : Route
     @Serializable data object Logs : Route

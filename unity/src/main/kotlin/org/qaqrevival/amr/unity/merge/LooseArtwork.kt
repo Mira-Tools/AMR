@@ -97,7 +97,10 @@ object LooseArtwork {
     data class Prepared(val bytes: ByteArray, val textures: Set<Long>, val transferable: Boolean)
 
     /** A sprite's place in its texture, in pixels from the top left, and what it was before its empty border was cut off. */
-    internal class Region(val texture: Long, val x: Int, val y: Int, val w: Int, val h: Int, val fullW: Int, val fullH: Int, val offX: Int, val offY: Int)
+    internal class Region(val texture: Long, val x: Int, val y: Int, val w: Int, val h: Int, val fullW: Int, val fullH: Int, val offX: Int, val offY: Int) {
+        /** The texture holds more than this sprite. */
+        fun sheet(texture: TextureData) = fullW != texture.width || fullH != texture.height
+    }
 
     /** Exported names keep their marks or lose them to what a file name allows. */
     private fun plain(value: String) = value.lowercase().replace('#', '_').replace('@', '_')
@@ -214,6 +217,8 @@ object LooseArtwork {
         val original by lazy { page.pixels(pages::read, codec) }
         // The picture of a sprite that is only a part of its texture is laid into that texture.
         val inside = region?.takeIf { (color.width != tex.width || color.height != tex.height) && (it.w != tex.width || it.h != tex.height) }
+            // One that has the texture to itself can take the whole picture at any size. Only its trimmed export goes inside.
+            ?.takeIf { it.sheet(tex) || color.width == it.w && color.height == it.h || !sameShape(color.width, color.height, tex.width, tex.height) }
         if (inside != null) {
             if (mask != null) {
                 val alpha = mask.invoke()

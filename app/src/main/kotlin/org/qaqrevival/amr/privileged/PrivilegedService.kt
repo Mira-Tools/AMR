@@ -132,6 +132,8 @@ class PrivilegedService() : IPrivilegedService.Stub() {
         val proc = File("/proc").listFiles() ?: return@guard false
         proc.any { dir ->
             dir.name.all(Char::isDigit) && runCatching {
+                // Apps start at 10000 for every user. The system's own processes are most of the list.
+                if (Os.stat(dir.path).st_uid % 100_000 < Process.FIRST_APPLICATION_UID) return@runCatching false
                 val cmdline = File(dir, "cmdline").readBytes()
                 val end = cmdline.indexOf(0.toByte()).let { if (it < 0) cmdline.size else it }
                 val name = String(cmdline, 0, end)
@@ -176,12 +178,10 @@ class PrivilegedService() : IPrivilegedService.Stub() {
             val children = dir.listFiles() ?: return
             for (child in children) {
                 if (out.size >= limit) return
-                if (child.isDirectory) {
-                    walk(child)
-                } else {
-                    val uid = ownerOf(child)
-                    if (uid >= 0 && uid != owner) out += "${child.length()}\t${child.lastModified()}\t$uid\t${child.absolutePath}"
-                }
+                // Every question here goes through the storage layer, sixteen thousand times over.
+                val stat = try { Os.lstat(child.absolutePath) } catch (_: android.system.ErrnoException) { continue }
+                if (OsConstants.S_ISDIR(stat.st_mode)) walk(child)
+                else if (stat.st_uid != owner) out += "${child.length()}\t${child.lastModified()}\t${stat.st_uid}\t${child.absolutePath}"
             }
         }
         val start = real(root)

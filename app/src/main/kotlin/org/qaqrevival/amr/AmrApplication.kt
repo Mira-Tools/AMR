@@ -24,6 +24,8 @@ class AmrApplication : Application(), SingletonImageLoader.Factory, Configuratio
 
     override fun onCreate() {
         super.onCreate()
+        // The process that computes pages needs none of this, and must not touch the library.
+        if (getProcessName().endsWith(org.qaqrevival.amr.hd.HdService.PROCESS)) return
         graph = AppGraph(this)
         controller = GraphController(graph)
         // An archive can ask for a dictionary of more than a gigabyte, which would end the app or the ones behind it.
